@@ -1209,6 +1209,7 @@ uint64 FEnvironment::SceneryCacheKey() const
 
 uint64 FEnvironment::TerrainCacheKey(uint64 Original) const
 {
+	if (bClassicRendering) return Original ^ 0x4143310300000000ull;
 	const uint8 TerrainMask = Enabled & (Grass | Ground);
 	return TerrainMask ? Original ^ (uint64(ContentCrc) << 16) ^ (0x4c53000700000000ull | TerrainMask) : Original;
 }
@@ -1613,20 +1614,22 @@ FEnvironmentPtr ActiveEnvironment()
 void RefreshEnvironment()
 {
 	check(IsInGameThread());
-	const uint8 Selected = (ACERuntimeOptions::Get(TEXT("LegionsGround")) > .5f ? Ground : 0) |
+	const bool Classic = ACERuntimeOptions::ClassicRendering();
+	const uint8 Selected = Classic ? 0 : (ACERuntimeOptions::Get(TEXT("LegionsGround")) > .5f ? Ground : 0) |
 		(ACERuntimeOptions::Get(TEXT("LegionsGrass")) > .5f ? Grass : 0) |
 		(ACERuntimeOptions::Get(TEXT("LegionsTrees")) > .5f ? Trees : 0) |
 		(ACERuntimeOptions::Get(TEXT("LegionsBoulders")) > .5f ? Boulders : 0);
-	const bool WantCards = ACERuntimeOptions::Get(TEXT("LegionsGroundCover")) > .5f;
+	const bool WantCards = !Classic && ACERuntimeOptions::Get(TEXT("LegionsGroundCover")) > .5f;
 	const int32 Import = Revision();
 	static int32 LastImport = INDEX_NONE, LastSelection = INDEX_NONE;
-	const int32 Selection = Selected | (WantCards ? 16 : 0);
+	const int32 Selection = Selected | (WantCards ? 16 : 0) | (Classic ? 32 : 0);
 	if (LastImport == Import && LastSelection == Selection) return;
 	LastImport = Import;
 	LastSelection = Selection;
 	auto Next = MakeShared<FEnvironment, ESPMode::ThreadSafe>();
 	if ((Selected || WantCards) && !LoadEnvironment(CachePath(), Selected, *Next))
 		UE_LOG(LogTemp, Warning, TEXT("AC2 outdoor artwork unavailable. Reimport the Legions DAT in Graphics Options."));
+	Next->bClassicRendering = Classic;
 	if (!WantCards) Next->GrassCards = {};
 	UE_LOG(LogTemp, Display, TEXT("AC2 artwork active: ground=%d grass textures=%d trees=%d boulders=%d ground cover=%dx%d"),
 		!!(Next->Enabled & Ground), !!(Next->Enabled & Grass), !!(Next->Enabled & Trees), !!(Next->Enabled & Boulders), Next->GrassCards.Width, Next->GrassCards.Height);

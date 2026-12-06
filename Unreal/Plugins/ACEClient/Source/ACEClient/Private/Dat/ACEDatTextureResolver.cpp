@@ -2,6 +2,7 @@
 #include "Dat/ACEDatCursor.h"
 #include "Dat/ACEDxtUtil.h"
 #include "Dat/ACEWorldTextureMipProvider.h"
+#include "ACERuntimeOptions.h"
 #include "ACEDatSubsystem.h"
 #include "Engine/Texture2D.h"
 #include "Engine/Texture.h"
@@ -150,7 +151,7 @@ void FACEDatTextureResolver::BuildOpaqueMip(const TArray<FColor>& Pixels, int32 
 UTexture2D* FACEDatTextureResolver::CreateTransientRgbaWithMips(
 	int32 Width, int32 Height, const TArray<FColor>& Pixels, bool bUsesAlpha,
 	TextureAddress AddressX, TextureAddress AddressY, bool bPremultiplyAlpha,
-	bool bDilateRgbIntoTransparent, int32 MaxMipLevels, TextureFilter Filter, bool bApplyWorldSizeLimit)
+	bool bDilateRgbIntoTransparent, int32 MaxMipLevels, TextureFilter Filter, bool bApplyWorldSizeLimit, UTexture2D* Existing)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_CreateWorldTexture);
 	if (Width <= 0 || Height <= 0 || Pixels.Num() < Width * Height)
@@ -164,10 +165,11 @@ UTexture2D* FACEDatTextureResolver::CreateTransientRgbaWithMips(
 		TArray<FColor> Reduced;
 		BoxFilterMip(Pixels, Width, Height, Reduced, NextW, NextH, AddressX == TA_Wrap, AddressY == TA_Wrap, bUsesAlpha);
 		return CreateTransientRgbaWithMips(NextW, NextH, Reduced, bUsesAlpha, AddressX, AddressY,
-			bPremultiplyAlpha, bDilateRgbIntoTransparent, MaxMipLevels, Filter);
+			bPremultiplyAlpha, bDilateRgbIntoTransparent, MaxMipLevels, Filter, bApplyWorldSizeLimit, Existing);
 	}
 
-	UTexture2D* Tex = UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8);
+	UTexture2D* Tex = Existing ? Existing : UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8);
+	if (Existing) Existing->SetPlatformData(new FTexturePlatformData());
 	if (!Tex || !Tex->GetPlatformData())
 	{
 		return nullptr;
@@ -192,8 +194,13 @@ UTexture2D* FACEDatTextureResolver::CreateTransientRgbaWithMips(
 	UACEWorldTextureMipProvider* Provider=nullptr;
 	if(bApplyWorldSizeLimit)
 	{
-		Provider=NewObject<UACEWorldTextureMipProvider>(Tex);
-		Tex->AddAssetUserData(Provider);
+		Provider=Tex->GetAssetUserData<UACEWorldTextureMipProvider>();
+        if (!Provider)
+        {
+            Provider=NewObject<UACEWorldTextureMipProvider>(Tex);
+            Tex->AddAssetUserData(Provider);
+        }
+        Provider->BeginMipChain(*Tex, Filter);
 	}
 
 	TArray<FColor> Current = Pixels;
@@ -911,13 +918,13 @@ uint32 FACEDatTextureResolver::GetOriginalPaletteId(uint32 SurfaceId) const
 	return Palette;
 }
 
-bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int32 PartIndex, const FACEObjDesc* Appearance, FACEDatDecodedSurface& Out, uint32 PartPaletteId)
+bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int32 PartIndex, const FACEObjDesc* Appearance, FACEDatDecodedSurface& Out, uint32 PartPaletteId, bool bClassicSource)
 {
 	++SurfaceResolveCount;
 	// Part/model replacements select geometry, not pixels. They must not force
 	// identical surfaces through high-resolution decompression for every limb.
 	// Texture changes on another part are likewise irrelevant here.
-	const bool bUseCache = !Appearance || !Appearance->HasSurfaceOverrides(PartIndex);
+	const bool bUseCache = !bClassicSource && (!Appearance || !Appearance->HasSurfaceOverrides(PartIndex));
 	if (bUseCache)
 	{
 		if (const FACEDatDecodedSurface* Cached = SurfaceCache.Find(SurfaceId))
@@ -1015,6 +1022,10 @@ bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int3
 	// Textures[0] is often a 0×0 / tiny portal stub; pick the largest valid (usually highres).
 	FACEDatTexture Tex;
 	bool bGotTex = false;
+	uint32 BestId = 0;
+	const uint32 ClassicId = St.Textures.Num() == 2 ? St.Textures[1] : 0;
+    const bool HasTwoSources = ClassicId && St.Textures[0] != ClassicId;
+    if (bClassicSource && HasTwoSources) St.Textures.Swap(0, 1);
 	int32 BestArea = 0;
 	for (const uint32 TexId : St.Textures)
 	{
@@ -1029,7 +1040,9 @@ bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int3
 		{
 			Tex = MoveTemp(Candidate);
 			BestArea = Area;
+			BestId = TexId;
 			bGotTex = true;
+			if (bClassicSource) break;
 		}
 	}
 	if (!bGotTex)
@@ -1037,6 +1050,7 @@ bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int3
 		return false;
 	}
 
+	Out.bHasClassicAlternative = HasTwoSources && (bClassicSource || ClassicId != BestId);
 	TArray<uint32> WorkingPalette;
 	const TArray<uint32>* PalettePtr = nullptr;
 	if (Appearance && Appearance->HasVisualOverrides())
@@ -1149,7 +1163,7 @@ bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int3
 	return true;
 }
 
-bool FACEDatTextureResolver::DecodeSurfaceTexture(uint32 SurfaceTextureId, FACEDatDecodedSurface& Out)
+bool FACEDatTextureResolver::DecodeSurfaceTexture(uint32 SurfaceTextureId, FACEDatDecodedSurface& Out, bool bClassicSource)
 {
 	Out = FACEDatDecodedSurface();
 	Out.SurfaceId = SurfaceTextureId;
@@ -1170,7 +1184,15 @@ bool FACEDatTextureResolver::DecodeSurfaceTexture(uint32 SurfaceTextureId, FACED
 		return false;
 	}
 
-	// A SurfaceTexture may list alternatives and a custom highres archive may
+	// ImgTex::GetSurfaceDID selects source level 1 when ShouldDropHighDetail is true.
+    if (bClassicSource)
+    {
+        FACEDatTexture Retail;
+        const uint32 Id = St.Textures.Num() == 2 ? St.Textures[1] : St.Textures[0];
+        if (LoadTexture(Id, Retail) && DecodeTexture(Retail, nullptr, Out) && Out.bHasPixels) return true;
+        Out = {};
+    }
+    // A SurfaceTexture may list alternatives and a custom highres archive may
 	// supply a larger payload under the same ID. Keep the best decodable image.
 	for (const uint32 TexId : St.Textures)
 	{
@@ -1186,6 +1208,32 @@ bool FACEDatTextureResolver::DecodeSurfaceTexture(uint32 SurfaceTextureId, FACED
 	}
 	Out.SurfaceId = SurfaceTextureId;
 	return Out.bHasPixels;
+}
+
+void FACEDatTextureResolver::BindWorldTextureSource(UTexture2D& Texture, const FACEDatDecodedSurface& Surface,
+    bool UseAlpha, int32 PartIndex, const FACEObjDesc* Appearance, uint32 PartPaletteId, bool Particle)
+{
+    if (!Surface.bHasClassicAlternative) return;
+    auto* Provider = Texture.GetAssetUserData<UACEWorldTextureMipProvider>();
+    auto* Dat = Cast<UACEDatSubsystem>(GcOwner);
+    if (!Provider || !Dat) return;
+    TOptional<FACEObjDesc> Overrides;
+    if (Appearance) Overrides.Emplace(*Appearance);
+    Provider->ReloadSource = [WeakDat=TWeakObjectPtr<UACEDatSubsystem>(Dat), Id=Surface.SurfaceId, UseAlpha,
+        PartIndex, Overrides=MoveTemp(Overrides), PartPaletteId, Particle](UTexture2D& Target, bool Classic)
+    {
+        auto* Owner = WeakDat.Get();
+        auto* Resolver = Owner ? Owner->GetTextureResolver() : nullptr;
+        if (!Resolver) return false;
+        FACEDatTextureResolver Reader(Resolver->Portal, Resolver->HighRes);
+        FACEDatDecodedSurface Decoded;
+        if (!Reader.ResolveSurfaceWithAppearance(Id, PartIndex, Overrides ? &Overrides.GetValue() : nullptr,
+            Decoded, PartPaletteId, Classic) || !Decoded.bHasPixels) return false;
+        return CreateTransientRgbaWithMips(Decoded.Width, Decoded.Height, Decoded.Pixels, UseAlpha,
+            Target.AddressX, Target.AddressY, false, !Particle, Particle ? 4 : 0,
+            Particle ? TF_Bilinear : TF_Default, true, &Target) != nullptr;
+    };
+    Provider->bUsingClassicSource = ACERuntimeOptions::ClassicRendering();
 }
 
 UTexture2D* FACEDatTextureResolver::GetOrCreateUTexture(uint32 SurfaceId, UObject* Outer, bool bWrapTexture)
@@ -1209,19 +1257,12 @@ UTexture2D* FACEDatTextureResolver::GetOrCreateUTexture(uint32 SurfaceId, UObjec
 		TextureLastUsed.Remove(CacheKey);
 	}
 
-	FACEDatDecodedSurface Decoded;
-	if (!ResolveSurface(SurfaceId, Decoded) || Decoded.Width <= 0)
-	{
-		return nullptr;
-	}
-	if (!Decoded.bHasPixels)
-	{
-		SurfaceCache.Remove(SurfaceId);
-		if (!ResolveSurface(SurfaceId, Decoded) || !Decoded.bHasPixels || Decoded.Width <= 0)
-		{
-			return nullptr;
-		}
-	}
+    FACEDatDecodedSurface Decoded;
+    // Cached classification can outlive its CPU pixels while the other sampler owns the texture.
+    if (const auto* Cached = SurfaceCache.Find(SurfaceId); Cached && !Cached->bHasPixels && !Cached->bIsSolid)
+        SurfaceCache.Remove(SurfaceId);
+    if (!ResolveSurfaceWithAppearance(SurfaceId, INDEX_NONE, nullptr, Decoded, 0, ACERuntimeOptions::ClassicRendering())
+        || !Decoded.bHasPixels || Decoded.Width <= 0) return nullptr;
 
 	UTexture2D* Tex = CreateTransientRgbaWithMips(
 		Decoded.Width, Decoded.Height, Decoded.Pixels, Decoded.bUsesAlpha,
@@ -1234,6 +1275,7 @@ UTexture2D* FACEDatTextureResolver::GetOrCreateUTexture(uint32 SurfaceId, UObjec
 	{
 		Tex->Rename(nullptr, Outer, REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
 	}
+	BindWorldTextureSource(*Tex, Decoded, Decoded.bUsesAlpha);
 	BindRuntimeTexture(Tex);
 
 	TextureObjects.Add(CacheKey, Tex);
@@ -1246,8 +1288,9 @@ UTexture2D* FACEDatTextureResolver::GetOrCreateSkyUTexture(uint32 SurfaceId, UOb
 {
 	// bit0: Wrap vs Clamp. bits1-7: decode rev (v3 = opaque day-dome A=255).
 	constexpr uint64 SkyTexDecodeRev = 3ull;
+	const bool Classic = ACERuntimeOptions::ClassicRendering();
 	const uint64 CacheKey = (static_cast<uint64>(SurfaceId) << 8)
-		| (SkyTexDecodeRev << 1)
+		| (Classic ? 0x80ull : 0ull) | (SkyTexDecodeRev << 1)
 		| (bScrolling ? 1ull : 0ull);
 	if (TObjectPtr<UTexture2D>* Found = SkyTextureObjects.Find(CacheKey))
 	{
@@ -1261,12 +1304,21 @@ UTexture2D* FACEDatTextureResolver::GetOrCreateSkyUTexture(uint32 SurfaceId, UOb
 	}
 
 	FACEDatDecodedSurface Decoded;
-	if (!ResolveSurface(SurfaceId, Decoded) || !Decoded.bHasPixels || Decoded.Width <= 0)
-	{
-		return nullptr;
-	}
+	if (!ResolveSurfaceWithAppearance(SurfaceId, INDEX_NONE, nullptr, Decoded, 0, Classic) || !Decoded.bHasPixels || Decoded.Width <= 0)
+    {
+        return nullptr;
+    }
+    if (Classic && (Decoded.Width > 1 || Decoded.Height > 1))
+    {
+        TArray<FColor> Reduced;
+        const int32 W=FMath::Max(1,Decoded.Width/2), H=FMath::Max(1,Decoded.Height/2);
+        BoxFilterMip(Decoded.Pixels, Decoded.Width, Decoded.Height, Reduced, W, H, bScrolling, bScrolling, Decoded.bUsesAlpha);
+        Decoded.Pixels=MoveTemp(Reduced);
+        Decoded.Width=W;
+        Decoded.Height=H;
+    }
 
-	const TextureAddress Addr = bScrolling ? TA_Wrap : TA_Clamp;
+    const TextureAddress Addr = bScrolling ? TA_Wrap : TA_Clamp;
 	UTexture2D* Tex = CreateTransientRgbaSky(
 		Decoded.Width, Decoded.Height, Decoded.Pixels, Decoded.bUsesAlpha, Addr, Addr);
 	if (!Tex)

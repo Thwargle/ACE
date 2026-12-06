@@ -761,6 +761,7 @@ private:
 	friend class FACEWaterTargetTest;
 	friend class FACEMissingDatLoginTest;
 	friend class FACETerrainArrivalTest;
+	friend class FACEYaraqArtworkTest;
 	friend class FACEDoorwayGeometryCacheTest;
 	friend class FACESetupMetadataCacheTest;
 	friend class FACEStreamingRetirementTest;

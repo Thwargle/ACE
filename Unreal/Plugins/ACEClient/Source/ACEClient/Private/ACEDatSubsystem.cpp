@@ -3065,7 +3065,7 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateBuildingShellMaterial(uint32 Su
 	}
 
 	FACEDatDecodedSurface Decoded;
-	const bool bResolved = TextureResolver->ResolveSurface(SurfaceId, Decoded);
+	const bool bResolved = TextureResolver->ResolveSurfaceWithAppearance(SurfaceId, INDEX_NONE, nullptr, Decoded, 0, ACERuntimeOptions::ClassicRendering());
 	if (bResolved && (Decoded.bFullyTransparent || Decoded.bAdditive))
 	{
 		// Windows / portal fills stay on the non-clip path (already holes or translucent).
@@ -3742,7 +3742,7 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateTexturedMaterial(uint32 Surface
 	if (auto* Cached=FindSurfaceMaterial(TexturedMaterialCache,0,CacheKey)) return Cached;
 
 	FACEDatDecodedSurface Decoded;
-	const bool bResolved = TextureResolver->ResolveSurface(SurfaceId, Decoded);
+	const bool bResolved = TextureResolver->ResolveSurfaceWithAppearance(SurfaceId, INDEX_NONE, nullptr, Decoded, 0, ACERuntimeOptions::ClassicRendering());
 	if (bResolved && IsDatPortalFillSurface(Decoded))
 	{
 		// Fully transparent ClipMap/solid portal anchors must not create MIDs that fall back
@@ -3948,7 +3948,7 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateOutdoorLitMaterial(uint32 Surfa
 	if (auto* Cached=FindSurfaceMaterial(OutdoorLitMaterialCache,2,CacheKey)) return Cached;
 
 	FACEDatDecodedSurface Decoded;
-	const bool bResolved = TextureResolver->ResolveSurface(SurfaceId, Decoded);
+	const bool bResolved = TextureResolver->ResolveSurfaceWithAppearance(SurfaceId, INDEX_NONE, nullptr, Decoded, 0, ACERuntimeOptions::ClassicRendering());
 	if (bResolved && IsDatPortalFillSurface(Decoded))
 	{
 		return nullptr;
@@ -4072,7 +4072,7 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateParticleMaterial(uint32 Surface
 	if (auto* Cached=FindSurfaceMaterial(ParticleMaterialCache,4,SurfaceId)) return Cached;
 
 	FACEDatDecodedSurface Decoded;
-	const bool bResolved = TextureResolver->ResolveSurface(SurfaceId, Decoded);
+	const bool bResolved = TextureResolver->ResolveSurfaceWithAppearance(SurfaceId, INDEX_NONE, nullptr, Decoded, 0, ACERuntimeOptions::ClassicRendering());
 	if (!bResolved || Decoded.bFullyTransparent)
 	{
 		return nullptr;
@@ -4119,6 +4119,7 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateParticleMaterial(uint32 Surface
             /*MaxMipLevels*/ 4, /*Filter*/ TF_Bilinear))
 		{
 			SpriteTex->Rename(nullptr, this);
+			TextureResolver->BindWorldTextureSource(*SpriteTex, Decoded, true, INDEX_NONE, nullptr, 0, true);
 			Tex = SpriteTex;
 		}
 	}
@@ -4267,7 +4268,7 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateResolvedMaterial(
 	}
 	FACEDatDecodedSurface Decoded;
 	const FACEObjDesc* AppearancePtr = bSurfaceOverrides ? &Appearance : nullptr;
-	if (!TextureResolver->ResolveSurfaceWithAppearance(SurfaceId, PartIndex, AppearancePtr, Decoded, PartPaletteId))
+	if (!TextureResolver->ResolveSurfaceWithAppearance(SurfaceId, PartIndex, AppearancePtr, Decoded, PartPaletteId, ACERuntimeOptions::ClassicRendering()))
 	{
 		return GetOrCreateTexturedMaterial(SurfaceId);
 	}
@@ -4311,6 +4312,7 @@ UMaterialInterface* UACEDatSubsystem::GetOrCreateResolvedMaterial(
 			return GetVertexColorMaterial();
 		}
 		Tex->Rename(nullptr, this);
+		TextureResolver->BindWorldTextureSource(*Tex, Decoded, Decoded.bUsesAlpha || bObjectUsesAlpha, PartIndex, AppearancePtr, PartPaletteId);
 	}
 	ResolvedTextureCache.Add(Key, Tex);
 	LiveResolvedTextures.Add(Key, Tex);
@@ -7702,10 +7704,10 @@ bool UACEDatSubsystem::ApplyLandblockChunkToProceduralMesh(UProceduralMeshCompon
 
 void UACEDatSubsystem::SetWorldEmissiveScale(float LandScale, float SceneryScale, const FLinearColor& AmbientTint)
 {
-	const float NewLand = FMath::Clamp(LandScale, 0.04f, 1.5f);
+	const float NewLand = FMath::Clamp(LandScale, ACERuntimeOptions::ClassicRendering() ? 0.f : 0.04f, 1.5f);
 	const float NewScenery = SceneryScale < 0.f
 		? FMath::Lerp(0.20f, 0.14f, FMath::Clamp((NewLand - 0.06f) / 0.10f, 0.f, 1.f))
-		: FMath::Clamp(SceneryScale, 0.10f, 1.5f);
+		: FMath::Clamp(SceneryScale, ACERuntimeOptions::ClassicRendering() ? 0.f : 0.10f, 1.5f);
 	if (FMath::IsNearlyEqual(WorldEmissiveScale, NewLand, 0.008f)
 		&& FMath::IsNearlyEqual(SceneryEmissiveScale, NewScenery, 0.008f)
 		&& WorldAmbientTint.Equals(AmbientTint,0.008f))

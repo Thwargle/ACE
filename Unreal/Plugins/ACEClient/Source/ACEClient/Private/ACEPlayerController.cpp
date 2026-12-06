@@ -8510,7 +8510,7 @@ void AACEPlayerController::UpdateObjectHighlights(bool bEnabled, bool bDesktop)
 	AACEWorldEntityActor* Hover=nullptr;
 	UACECharacterAppearanceComponent* PlayerAppearance=nullptr;
 	if (bEnabled && Client && Client->GetSessionState()==EACESessionState::InWorld
-		&& ACERuntimeOptions::Get(TEXT("ObjectGlow"))>.5f)
+		&& !ACERuntimeOptions::ClassicRendering() && ACERuntimeOptions::Get(TEXT("ObjectGlow"))>.5f)
 	{
 		const int32 SelectedGuid=Client->GetSelectedObject().Guid;
 		if (SelectedGuid && SelectedGuid==Client->GetPlayerGuid())

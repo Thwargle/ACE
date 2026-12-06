@@ -489,7 +489,7 @@ UACETerrainPresenterComponent::UACETerrainPresenterComponent()
 	LandblockClass = AACELandblockActor::StaticClass();
 	TerrainChunkClass = AACETerrainChunkActor::StaticClass();
 	EnvCellClass = AACEEnvCellActor::StaticClass();
-	LoadRadius = ACEStreamingBudget::TerrainRadius(FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("LandscapeRadius"))));
+	LoadRadius = ACEStreamingBudget::TerrainRadius(ACERuntimeOptions::LandscapeDrawRadius());
 	UnloadRadius = ACEStreamingBudget::TerrainRadius(LoadRadius+1);
 	FullDetailRadius = 1; // get_block_orient Chebyshev ≤ 1 → side_cell_count 8.
 	StagedLoadRadius = 0;
@@ -1080,7 +1080,7 @@ void UACETerrainPresenterComponent::RestoreProceduralStreamingAfterLogin(int32 I
 		return;
 	}
 	bWcBakedTerrainMode = false;
-	LoadRadius = ACEStreamingBudget::TerrainRadius(InLoadRadius==5 ? FMath::RoundToInt(ACERuntimeOptions::Get(TEXT("LandscapeRadius"))) : InLoadRadius);
+	LoadRadius = ACEStreamingBudget::TerrainRadius(InLoadRadius==5 ? ACERuntimeOptions::LandscapeDrawRadius() : InLoadRadius);
 	UnloadRadius = FMath::Max(LoadRadius, ACEStreamingBudget::TerrainRadius(FMath::Max(LoadRadius+1,InUnloadRadius)));
 	if (StagedLoadRadius > LoadRadius)
 	{
@@ -1091,12 +1091,12 @@ void UACETerrainPresenterComponent::RestoreProceduralStreamingAfterLogin(int32 I
 		LoadRadius, StagedLoadRadius);
 }
 
-void UACETerrainPresenterComponent::ApplyLandscapeDrawRadius(int32 Radius)
+void UACETerrainPresenterComponent::ApplyLandscapeDrawRadius(int32 Radius, bool bRefreshScenery)
 {
 	// Login backgrounds and baked terrain have separate residency policies.
 	if (LoadRadius<=0 || bWcBakedTerrainMode) return;
 	const int32 Wanted=ACEStreamingBudget::TerrainRadius(FMath::Clamp(Radius,5,25));
-	if (Wanted==LoadRadius) return;
+	if (Wanted==LoadRadius && !bRefreshScenery) return;
 	LoadRadius=Wanted;
 	UnloadRadius=FMath::Max(Wanted,ACEStreamingBudget::TerrainRadius(Wanted+1));
 	StagedLoadRadius=FMath::Min(StagedLoadRadius,LoadRadius);
@@ -1980,7 +1980,8 @@ void UACETerrainPresenterComponent::ApplyLandblockDetailLevels(int32 CenterX, in
 		Actor->SetTerrainLod(PolySize, TransDir);
 		// Keep scenery one ring ahead of detailed terrain. Otherwise crossing a
 		// landblock boundary creates an entire visible town/forest in one frame.
-		Actor->SetFullResDetail(FMath::Max(FMath::Abs(DX), FMath::Abs(DY)) <= 2);
+		// CLandBlock only instantiates scenery at the full eight-cell resolution.
+		Actor->SetFullResDetail(PolySize <= (ACERuntimeOptions::ClassicRendering() ? 1 : 2));
 	};
 	for (const auto& Pair : Spawned)
 	{
@@ -2109,7 +2110,7 @@ void UACETerrainPresenterComponent::SyncAroundCell(uint32 CellId)
 
 	const int32 EffectiveLoadRadius = FMath::Clamp(StagedLoadRadius, 0, FMath::Max(0, LoadRadius));
 	// While staging, do not keep a wider hysteresis ring than we are allowed to show.
-	const int32 EffectiveUnloadRadius = (StagedLoadRadius < LoadRadius)
+	const int32 EffectiveUnloadRadius = (ACERuntimeOptions::ClassicRendering() || StagedLoadRadius < LoadRadius)
 		? EffectiveLoadRadius
 		: FMath::Max(LoadRadius, UnloadRadius);
 	const int32 ChunkSize = FMath::Clamp(TerrainChunkSize, 1, 16);
@@ -2489,8 +2490,7 @@ void UACETerrainPresenterComponent::SyncAroundCell(uint32 CellId)
 		int32 TransDir = 0;
 		FACELandblockMeshBuilder::GetBlockOrient(
 			((LB >> 24) & 0xFF) - CenterX, ((LB >> 16) & 0xFF) - CenterY, PolySize, TransDir);
-		const bool bPreloadScenery = FMath::Max(FMath::Abs(int32((uint32(LB) >> 24) & 0xFF) - CenterX),
-			FMath::Abs(int32((uint32(LB) >> 16) & 0xFF) - CenterY)) <= 2;
+		const bool bPreloadScenery = PolySize <= (ACERuntimeOptions::ClassicRendering() ? 1 : 2);
 		if (Actor && Actor->LoadLandblock(LB, WorldScale, bPreloadScenery, PolySize, TransDir))
 		{
 			if (bWcBakedTerrainMode)

@@ -621,7 +621,7 @@ const FACEDatDecodedSurface* FACELandblockMeshBuilder::LoadTerrainSurface(uint32
 		return Artwork->Terrain(TerrainType,FMath::CeilToInt(Size / (OutTiling*CellsAcross)));
 	}
 	auto Surface = MakeShared<FACEDatDecodedSurface, ESPMode::ThreadSafe>();
-	if (!Textures->DecodeSurfaceTexture(Tex->TexGID, *Surface) || !Surface->bHasPixels) return nullptr;
+	if (!Textures->DecodeSurfaceTexture(Tex->TexGID, *Surface, Artwork->bClassicRendering) || !Surface->bHasPixels) return nullptr;
 	TerrainTilingCache.Add(TerrainType, Tex->TexTiling ? Tex->TexTiling : 1u);
 	return TerrainSurfCache.Add(TerrainType, MoveTemp(Surface)).Get();
 }
@@ -839,7 +839,7 @@ bool FACELandblockMeshBuilder::FindTerrainAlpha(uint32 PCode, uint32 TCode, FACE
 				*OutTexGID = Alpha.TexGID;
 				return Alpha.TexGID != 0;
 			}
-			return Alpha.TexGID != 0 && Textures->DecodeSurfaceTexture(Alpha.TexGID, OutAlpha);
+			return Alpha.TexGID != 0 && Textures->DecodeSurfaceTexture(Alpha.TexGID, OutAlpha, Artwork->bClassicRendering);
 		}
 		AlphaCode *= 2;
 		if (AlphaCode >= 16)
@@ -884,7 +884,7 @@ bool FACELandblockMeshBuilder::FindRoadAlpha(uint32 PCode, uint32 RCode, FACEDat
 					*OutTexGID = Alpha.RoadTexGID;
 					return Alpha.RoadTexGID != 0;
 				}
-				return Alpha.RoadTexGID != 0 && Textures->DecodeSurfaceTexture(Alpha.RoadTexGID, OutAlpha);
+				return Alpha.RoadTexGID != 0 && Textures->DecodeSurfaceTexture(Alpha.RoadTexGID, OutAlpha, Artwork->bClassicRendering);
 			}
 			AlphaCode *= 2;
 			if (AlphaCode >= 16)

@@ -39,6 +39,7 @@ controls this preference. Request `plugins` in `snapshot_fields` to read
 each discovered ID's `{enabled, running}` state. The host preference is not
 exposed as a Lua setter; `host.plugin_limit` in the catalog describes its schema.
 
+The `main.lua` entry point can be up to 512 KiB (524,288 bytes) of UTF-8 source.
 Write `return function(snapshot, profile) ... end`. Return an intent and any
 supported structured output in one table, or `nil` for no change. Omitted
 presentation fields retain their current values. An explicit empty UI or marker

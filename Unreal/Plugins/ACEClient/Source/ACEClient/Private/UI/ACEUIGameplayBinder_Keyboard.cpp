@@ -9,6 +9,7 @@
 #include "UI/ACEUIResourceResolver.h"
 #include "Engine/Texture2D.h"
 #include "ACEInputBindings.h"
+#include "ACERuntimeOptions.h"
 #include "ACEDatSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "HAL/FileManager.h"
@@ -468,6 +469,11 @@ void UACEUIGameplayBinder::PollInterfaceKeyboardActions(APlayerController* PC)
  }
  for(int32 I=1;I<=4;++I)if(Pressed(*FString::Printf(TEXT("ToggleFloatingChatWindow%d"),I)))HandleNamedClick(FString::Printf(TEXT("FloatingChat%d"),I));
  if(Pressed(TEXT("LOGOUT")))Client->Logout();
+ if(Pressed(TEXT("ToggleClassicRendering")))
+ {
+  ACERuntimeOptions::ToggleClassicRendering();
+  AppendLocalChatLine(ACERuntimeOptions::ClassicRendering() ? TEXT("Classic rendering enabled.") : TEXT("Saved graphics settings restored."),ACEChatMessageType::System);
+ }
  if(Pressed(TEXT("CaptureScreenshot")))RequestGameplayScreenshot();
  if(Pressed(TEXT("ToggleKeyboardPanel")))ToggleKeyboardMappingUI();
 }

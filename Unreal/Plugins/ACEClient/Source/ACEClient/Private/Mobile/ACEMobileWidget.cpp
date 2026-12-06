@@ -519,7 +519,7 @@ void UACEMobileWidget::BuildPanel()
             Choices(TEXT("Texture detail"),[Video](int32 V){Video->SetTextureQuality(V);Video->ApplyNonResolutionSettings();Video->SaveSettings();});
             Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Limit to 30 FPS (battery saver)"),[this,Video](){Video->SetFrameRateLimit(30);Video->ApplyNonResolutionSettings();Video->SaveSettings();BuildPanel();})];
             Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Limit to 60 FPS"),[this,Video](){Video->SetFrameRateLimit(60);Video->ApplyNonResolutionSettings();Video->SaveSettings();BuildPanel();})];
-            Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Toggle dynamic lights"),[this](){ACERuntimeOptions::Set(TEXT("DynamicLightingQuality"),ACERuntimeOptions::DynamicLightingQuality()?0:2);ACERuntimeOptions::Apply();BuildPanel();})];
+            Body->AddSlot().AutoHeight().Padding(8)[Button(TEXT("Toggle dynamic lights"),[this](){ACERuntimeOptions::Set(TEXT("DynamicLightingQuality"),ACERuntimeOptions::Get(TEXT("DynamicLightingQuality"))>.5f?0:2);ACERuntimeOptions::Apply();BuildPanel();})];
         }
     }
     else if(Page=="Rebind" && Layout.IsValidIndex(SelectedControl))

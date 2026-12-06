@@ -234,10 +234,10 @@ TSharedRef<SWidget> UACEVRWidget::RebuildWidget()
 		QuestSky.Refresh();
 		auto SkyToggle = Button(TAttribute<FText>::CreateLambda([]()
 		{
-			return FText::FromString(ACERuntimeOptions::LegionsSky() ? TEXT("AC2 sky: On") : TEXT("AC2 sky: Off"));
+			return FText::FromString((ACERuntimeOptions::Get(TEXT("LegionsSky")) > .5f) ? TEXT("AC2 sky: On") : TEXT("AC2 sky: Off"));
 		}), []()
 		{
-			ACERuntimeOptions::Set(TEXT("LegionsSky"), ACERuntimeOptions::LegionsSky() ? 0.f : 1.f);
+			ACERuntimeOptions::Set(TEXT("LegionsSky"), (ACERuntimeOptions::Get(TEXT("LegionsSky")) > .5f) ? 0.f : 1.f);
 			ACERuntimeOptions::Apply();
 		});
 		SkyToggle->SetEnabled(TAttribute<bool>::CreateLambda([](){ return QuestSky.HasCache && !QuestSky.Importing; }));

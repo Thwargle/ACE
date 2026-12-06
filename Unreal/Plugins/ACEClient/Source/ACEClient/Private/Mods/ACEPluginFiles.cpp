@@ -8,6 +8,7 @@
 #include "Misc/Guid.h"
 #include "Misc/OutputDeviceFile.h"
 #include "Misc/Paths.h"
+#include "Serialization/Archive.h"
 
 #if PLATFORM_WINDOWS
 #include "Windows/WindowsHWrapper.h"
@@ -20,6 +21,20 @@ static FString WindowsFilePath(const FString& Path)
     return Full.StartsWith(TEXT("\\\\")) ? TEXT("\\\\?\\UNC\\") + Full.Mid(2) : TEXT("\\\\?\\") + Full;
 }
 #endif
+
+bool ACEPluginFiles::LoadMainLua(const FString& Directory, FString& Source, FString& Error)
+{
+    const FString Path = Directory / TEXT("main.lua");
+    TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*Path));
+    if (Reader && Reader->TotalSize() > MaxMainLuaBytes)
+    {
+        Error = FString::Printf(TEXT("main.lua exceeds %d KiB"), MaxMainLuaBytes / 1024);
+        return false;
+    }
+    if (Reader && FFileHelper::LoadFileToString(Source, *Reader)) return true;
+    Error = TEXT("Cannot read main.lua");
+    return false;
+}
 
 bool ACEPluginFiles::SaveUtf8(const FString& Path, const FString& Text, bool bWriteThrough)
 {

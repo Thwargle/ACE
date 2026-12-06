@@ -43,6 +43,7 @@ struct FGrassMeadow
 };
 struct FEnvironment
 {
+	bool bClassicRendering = false;
 	uint8 Enabled = 0;
 	uint32 ContentCrc = 0;
 	TMap<uint32, TArray<FACEDatDecodedSurface>> Surfaces; // Native mips for AC1 TexMerge filtering

@@ -799,6 +799,7 @@ bool AACESkyDomeActor::TryBuild()
 	if (bBuilt)
 	{
 		BuiltSkyMeshFormat = SkyMeshFormatVersion;
+		bBuiltClassic = ACERuntimeOptions::ClassicRendering();
 		AppliedSkyMaterialGeneration = DatSubsystem ? DatSubsystem->GetSkyMaterialGeneration() : AppliedSkyMaterialGeneration;
 		EnsureColorFillMesh();
 		UE_LOG(LogTemp, Log,
@@ -899,6 +900,7 @@ void AACESkyDomeActor::Tick(float DeltaSeconds)
 	const int32 DayNumber = ClientSubsystem ? ClientSubsystem->GetGameDayNumber() : 0;
 	const int32 SkyMatGen = DatSubsystem ? DatSubsystem->GetSkyMaterialGeneration() : AppliedSkyMaterialGeneration;
 	if (DayNumber != BuiltDayNumber
+		|| bBuiltClassic != ACERuntimeOptions::ClassicRendering()
 		|| BuiltSkyMeshFormat != SkyMeshFormatVersion
 		|| SkyMatGen != AppliedSkyMaterialGeneration)
 	{
@@ -1075,7 +1077,7 @@ bool AACESkyDomeActor::UpdateImportedSky(float DayFraction, bool bEnabled)
 
 void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUseImported)
 {
-	const bool UseImported=UpdateImportedSky(DayFraction, bUseImported);
+	const bool UseImported=UpdateImportedSky(DayFraction, bUseImported && !ACERuntimeOptions::ClassicRendering());
 	const double SkySeconds = ClientSubsystem && ClientSubsystem->HasGameTime()
 		? ClientSubsystem->GetGameTimeTicks() : GetWorld()->GetTimeSeconds();
 	if (WeatherScripts && ClientSubsystem && ClientSubsystem->HasGameTime())
@@ -1350,7 +1352,8 @@ void AACESkyDomeActor::UpdateFog(const FACEDatSkyTimeOfDay& A, const FACEDatSkyT
 	const auto* Mode = World->GetAuthGameMode();
 	const auto* Terrain = Mode ? Mode->FindComponentByClass<UACETerrainPresenterComponent>() : nullptr;
 	const auto* Shell = World->GetSubsystem<UPersonalFarTerrainSubsystem>();
-	const int32 FarRadius = Shell ? Shell->VisibleRadius() : 0;
+	const bool Classic = ACERuntimeOptions::ClassicRendering();
+	const int32 FarRadius = !Classic && Shell ? Shell->VisibleRadius() : 0;
 	if (HorizonMesh)
 	{
 		// The optional extended retail star field fades in below eye level.
@@ -1382,10 +1385,10 @@ void AACESkyDomeActor::UpdateFog(const FACEDatSkyTimeOfDay& A, const FACEDatSkyT
 		const float Extent = Shell->FogCoverageDistanceCm(GetActorLocation()) / FMath::Max(WorldScale,1.f);
 		End = FMath::Min(Extent,MaxFog * (1.f + 3.f * FairVisibility));
 	}
-	else if (Terrain && Terrain->LoadRadius > 0)
+	else if (!Classic && Terrain && Terrain->LoadRadius > 0)
 		End = FMath::Min(End,Terrain->LoadRadius * 192.f);
 	End = PersonalFog::LimitFogEnd(End, FarRadius, Shell, GetActorLocation(), WorldScale); // personal: fog-distance
-	if (FogClampLandblocks > 0.f) End = FMath::Min(End,FogClampLandblocks * 192.f);
+	if (!Classic && FogClampLandblocks > 0.f) End = FMath::Min(End,FogClampLandblocks * 192.f);
 	const float MaxCm = FMath::Max(1.f,End * WorldScale);
 	const float MinCm = PersonalFog::FogStartCm(FMath::Clamp(MinFog * WorldScale,0.f,MaxCm - 1.f), MaxCm, FarRadius, ActiveGroup.DayName, Shell, WorldScale); // personal: fog-distance
 	if (Dat)
@@ -1480,13 +1483,15 @@ void AACESkyDomeActor::UpdateWorldLighting(const FACEDatSkyTimeOfDay& A, const F
 	}
 	// DirBright is ~0.25 night … 0.80 noon. Do not square — that crushed night to near-black.
 	const float Dayness = FMath::Clamp((DirBright - 0.20f) / 0.62f, 0.f, 1.f);
-	const float DirIntensity = Legions ? Legions->SunIntensity() : FMath::Lerp(5.5f, 8.5f, Dayness);
+	const bool Classic = ACERuntimeOptions::ClassicRendering();
+	// Unreal normalizes diffuse lighting by pi. Match the DAT sunlight coefficient.
+	const float DirIntensity = Classic ? PI * FMath::Max(DirBright, 0.f) : Legions ? Legions->SunIntensity() : FMath::Lerp(5.5f, 8.5f, Dayness);
 	// The Legions ambient term is already applied by the land and scenery materials.
-	const float SkyIntensityOut = Legions ? 0.f : FMath::Lerp(1.05f, 1.35f, Dayness);
+	const float SkyIntensityOut = (Classic || Legions) ? 0.f : FMath::Lerp(1.05f, 1.35f, Dayness);
 	// Skylight diffuse is global and ignores the dungeon lighting channel.
 	// Keep the exterior sky for doorways that still present the landscape.
 	const float SkyIntensity = bIndoor && !Dat->IsBuildingInteriorFill() ? 0.f : SkyIntensityOut;
-	const float LandEmis = Legions ? Legions->Ambient : FMath::Lerp(0.14f, 0.09f, Dayness);
+	const float LandEmis = Classic ? FMath::Lerp(La.AmbBright,Lb.AmbBright,LerpAlpha) : Legions ? Legions->Ambient : FMath::Lerp(0.14f, 0.09f, Dayness);
 	// Outdoor shells/plants are DefaultLit — keep emissive low so CSM shows on walls/foliage.
 	// EnvCells use authored static vertex lights and the retail world ambient separately.
 	const float SceneryEmis = Legions ? Legions->Ambient : ObjectAmbient;
@@ -1532,7 +1537,7 @@ void AACESkyDomeActor::UpdateWorldLighting(const FACEDatSkyTimeOfDay& A, const F
 		// and read as fully shadowed. Keep moonlight steep enough for CSM (~25°) — 9°
 		// (Z=-0.16) peter-panned large Yaraq casters while character specks still showed.
 		if (Legions && !FixedDay) LightDir = Legions->Direction;
-		else if (LightDir.Z > -0.35f)
+		else if (!Classic && LightDir.Z > -0.35f)
 		{
 			LightDir.Z = -0.42f;
 			LightDir.Normalize();
@@ -1565,7 +1570,7 @@ void AACESkyDomeActor::UpdateWorldLighting(const FACEDatSkyTimeOfDay& A, const F
 			Dir->SetVisibility(true);
 			static constexpr int32 ShadowSettingsRev = 22;
 			static const auto* ShadowQualityCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
-			const int32 ShadowQuality = ShadowQualityCVar ? FMath::Clamp(ShadowQualityCVar->GetInt(), 0, 4) : 3;
+			const int32 ShadowQuality = Classic ? 0 : ShadowQualityCVar ? FMath::Clamp(ShadowQualityCVar->GetInt(), 0, 4) : 3;
 			const bool bWantDirShadows = ShadowQuality > 0;
 			const int8 DirShadowIndoor = 0;
 			if (!bDirShadowSettingsApplied || AppliedShadowSettingsRev != ShadowSettingsRev

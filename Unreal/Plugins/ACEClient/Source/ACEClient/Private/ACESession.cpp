@@ -31,6 +31,11 @@ static TAutoConsoleVariable<int32> CVarNetworkPumpPackets(TEXT("ace.Network.Pump
 static TAutoConsoleVariable<float> CVarNetworkCatchUpMs(TEXT("ace.Network.CatchUpBudgetMs"),8.f,
 	TEXT("Total network catch-up allowance when dispatch is at least 100 ms behind. Socket catch-up is limited to 2 ms per socket. 0 disables catch-up; packet caps still apply."));
 
+namespace
+{
+	constexpr double RetailReceiveTimeout = 140.0;
+}
+
 FACESession::FACESession() = default;
 
 FACESession::~FACESession()
@@ -102,7 +107,7 @@ void FACESession::Disconnect()
 	Confirmations.Reset();
 	ServerPopups.Reset();
 	LastServerPacketAt = 0.0;
-	LastServerDatagramAt = LastReceivePortKeepaliveAt = 0.0;
+	LastServerDatagramAt = LastReceivePortKeepaliveAt = LastValidControlAt = LastTransportTickAt = 0.0;
 	LoginRequestAt = 0.0;
 	bRecoverLostConnection = false;
 	PreHandshakeDatagrams.Reset();
@@ -225,7 +230,10 @@ void FACESession::Disconnect()
 	LastTimeSyncPacketSequence = 0;
 	RequestedS2CPackets.Reset();
 	RejectedS2CPackets.Reset();
-	LastRequestForRetransmitTime = 0.0;
+	HighestServerSequence = LastPeerAck = 1;
+	LastPacketFeedbackAt = LastGapLogAt = 0.0;
+	GapRequests = RetransmitsSent = RetransmitsUnavailable = 0;
+	EchoTimer = 0.f;
 	ConnectResponseRetryTimer = 0.f;
 	CharacterListWaitTimer = 0.f;
 	PendingCharacterMutation = 0;
@@ -442,14 +450,12 @@ bool FACESession::CreateSockets()
 	SocketC2S = FUdpSocketBuilder(TEXT("ACE_C2S"))
 		.AsNonBlocking()
 		.WithReceiveBufferSize(1024 * 1024)
-		.AsReusable()
 		.BoundToPort(0)
 		.Build();
 
 	SocketS2C = FUdpSocketBuilder(TEXT("ACE_S2C"))
 		.AsNonBlocking()
 		.WithReceiveBufferSize(1024 * 1024)
-		.AsReusable()
 		.BoundToPort(0)
 		.Build();
 
@@ -474,8 +480,9 @@ void FACESession::CloseSockets()
 
 bool FACESession::HasConnectionTimedOut(double Now) const
 {
+	const double LastValidPacket = FMath::Max(LastServerPacketAt, LastValidControlAt);
 	return State >= EACESessionState::CharacterSelect && State <= EACESessionState::InWorld
-		&& LastServerPacketAt > 0.0 && Now - LastServerPacketAt > 20.0;
+		&& LastValidPacket > 0.0 && Now - LastValidPacket > RetailReceiveTimeout;
 }
 
 void FACESession::Tick(float DeltaSeconds)
@@ -503,19 +510,27 @@ void FACESession::Tick(float DeltaSeconds)
 		Connect(RetryCredentials);
 		return;
 	}
-	// Check wall time before draining queued packets: after headset suspension,
-	// old packets must not make a dead session appear alive again. Reauthenticate
-	// once and stop at character selection; never automatically enter a character.
-	if (bRecoverLostConnection || HasConnectionTimedOut(FPlatformTime::Seconds()))
+	// Retail SharedNet::UseTime polls before ClientNet::ProcessConnection tests silence.
+	// Android retains fast reconnection after the app or headset stops ticking.
+	const double TickStarted = FPlatformTime::Seconds();
+	const bool Established = State >= EACESessionState::CharacterSelect && State <= EACESessionState::InWorld;
+	const bool Suspended = PLATFORM_ANDROID && Established && LastTransportTickAt > 0.0 && TickStarted - LastTransportTickAt > 20.0;
+	const bool PumpWasPaused = LastTransportTickAt > 0.0 && TickStarted - LastTransportTickAt >= RetailReceiveTimeout;
+	LastTransportTickAt = TickStarted;
+	if (!Suspended && !bRecoverLostConnection && State != EACESessionState::Disconnected && State != EACESessionState::Failed)
+		PollSockets();
+	const double Now = FPlatformTime::Seconds();
+	if (Suspended || bRecoverLostConnection || (!PumpWasPaused && HasConnectionTimedOut(Now)))
 	{
 		const FACELoginCredentials RetryCredentials = Creds;
-		const double Now = FPlatformTime::Seconds();
-		Log(FString::Printf(TEXT("Connection lost (%s): authenticated silence=%.1fs, datagram silence=%.1fs, receive-port keepalive age=%.1fs, server sequence=%u, next client sequence=%u, reordered=%d, cached=%d. Reconnecting to character selection."),
-			bRecoverLostConnection ? *ConnectionError : TEXT("receive timeout"),
+		Log(FString::Printf(TEXT("Connection lost (%s): authenticated silence=%.1fs, valid control silence=%.1fs, datagram silence=%.1fs, receive-port keepalive age=%.1fs, server contiguous=%u highest=%u, incoming receipts=%d requested=%d, next client sequence=%u, peer ACK=%u, outgoing resend cache=%d, gap requests=%u, retransmits sent=%u unavailable=%u. Reconnecting to character selection."),
+			bRecoverLostConnection ? *ConnectionError : Suspended ? TEXT("application suspended") : TEXT("receive timeout"),
 			LastServerPacketAt > 0 ? Now-LastServerPacketAt : -1.0,
+			LastValidControlAt > 0 ? Now-LastValidControlAt : -1.0,
 			LastServerDatagramAt > 0 ? Now-LastServerDatagramAt : -1.0,
 			LastReceivePortKeepaliveAt > 0 ? Now-LastReceivePortKeepaliveAt : -1.0,
-			LastReceivedPacketSequence, NextPacketSequence, OutOfOrderS2CPackets.Num(), CachedC2SPackets.Num()));
+			LastReceivedPacketSequence, HighestServerSequence, OutOfOrderS2CPackets.Num(), RequestedS2CPackets.Num(),
+			NextPacketSequence, LastPeerAck, CachedC2SPackets.Num(), GapRequests, RetransmitsSent, RetransmitsUnavailable));
 		Connect(RetryCredentials);
 		return;
 	}
@@ -551,7 +566,6 @@ void FACESession::Tick(float DeltaSeconds)
 		}
 	}
 
-	PollSockets();
 	// Process ownership/reopen receipts before retiring closed-container records.
 	// This runs even when UCM or world rendering is stopped.
 	ExpireClosedContainerItems(FPlatformTime::Seconds());
@@ -565,7 +579,7 @@ void FACESession::Tick(float DeltaSeconds)
 		SetState(EACESessionState::Failed);
 		return;
 	}
-	RequestMissingS2CPackets(FPlatformTime::Seconds());
+	if (IssacClient) SendPacketFeedback(Now);
 
 	if (State == EACESessionState::AwaitCharacterList)
 	{
@@ -592,21 +606,15 @@ void FACESession::Tick(float DeltaSeconds)
 		}
 	}
 
-	AckTimer += DeltaSeconds;
-	// Retail-ish ACK cadence (~0.5s). Only contiguous LastReceived — never ACK past holes.
-	if (bNeedAck && AckTimer >= 0.5f)
-	{
-		SendAckIfNeeded();
-		AckTimer = 0.f;
-	}
-
 	EchoTimer += DeltaSeconds;
-	if (State >= EACESessionState::CharacterSelect && EchoTimer >= 2.f)
+	if (State >= EACESessionState::CharacterSelect && EchoTimer >= 3.f)
 	{
-		// Periodic EchoRequest helps keep session alive / RTT
+		// ClientFlowQueue sends TimeSync and EchoRequest every six half-second intervals.
 		FACEBinaryWriter Body;
-		Body.WriteFloat(RecordEchoRequest(FPlatformTime::Seconds()));
-		SendRawPacket(EACEPacketHeaderFlags::EchoRequest | EACEPacketHeaderFlags::EncryptedChecksum,
+		const float Token = RecordEchoRequest(Now);
+		Body.WriteDouble(Now - EchoTimeOrigin);
+		Body.WriteFloat(Token);
+		SendRawPacket(EACEPacketHeaderFlags::TimeSync | EACEPacketHeaderFlags::EchoRequest,
 			Body.GetData(), {}, false, true, ClientId);
 		EchoTimer = 0.f;
 	}
@@ -735,7 +743,7 @@ FString FACESession::DescribeNetworkPump() const
 	double Oldest = Now;
 	for (const auto& Pair : OutOfOrderS2CPackets) Oldest = FMath::Min(Oldest, Pair.Value.ReceivedAt);
 	const uint32 Next = LastReceivedPacketSequence + 1;
-	const bool WaitingForGap = !OutOfOrderS2CPackets.IsEmpty()
+	const bool WaitingForGap = HighestServerSequence > LastReceivedPacketSequence
 		&& !OutOfOrderS2CPackets.Contains(Next) && !RejectedS2CPackets.Contains(Next);
 	double EventOldest = Now;
 	for (const auto& Stream : OrderedGameEvents)
@@ -767,7 +775,9 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 		return;
 	}
 
+	if (Sequence > HighestServerSequence && Sequence - HighestServerSequence > FACECryptoSystem::MaxSequenceLead) return;
 	const bool bEncrypted = EnumHasAnyFlags(Flags, EACEPacketHeaderFlags::EncryptedChecksum);
+	if (bEncrypted && !Sequence) return;
 	// Retail SharedNet::ProcessNewSeqNum rejects already received encrypted
 	// sequences before decrypting them. Their ISAAC key was consumed on first
 	// receipt; searching again advances the key window and emits false CRC errors.
@@ -940,11 +950,7 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 				if (IssacServer)
 				{
 					const uint32 Key = (Checksum - HHash) ^ PayloadHash;
-					if (IssacServer->Search(Key))
-					{
-						IssacServer->ConsumeKey(Key);
-						bCrcOk = true;
-					}
+					bCrcOk = IssacServer->TryConsume(Key, 0);
 				}
 			}
 			else
@@ -954,12 +960,11 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 
 			if (bCrcOk)
 			{
-				LastServerPacketAt = ReceivedAt;
+				LastServerPacketAt = LastPacketFeedbackAt = ReceivedAt;
 				HandleConnectRequest(BodyReader);
 				if (Sequence != 0)
 				{
-					LastReceivedPacketSequence = Sequence;
-					bNeedAck = true;
+					LastReceivedPacketSequence = HighestServerSequence = Sequence;
 				}
 				TArray<TArray<uint8>> Pending = MoveTemp(PreHandshakeDatagrams);
 				PreHandshakeDatagrams.Reset();
@@ -979,11 +984,8 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 		if (IssacServer)
 		{
 			const uint32 Key = (Checksum - HHash) ^ PayloadHash;
-			if (IssacServer->Search(Key))
-			{
-				IssacServer->ConsumeKey(Key);
-				bCrcOk = true;
-			}
+			const uint32 Lead = Sequence > LastReceivedPacketSequence ? Sequence - LastReceivedPacketSequence : 0;
+			bCrcOk = IssacServer->TryConsume(Key, Lead);
 		}
 	}
 	else
@@ -996,7 +998,16 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 		Log(TEXT("Packet CRC failed — dropped"));
 		return;
 	}
+	// A standalone clear ACK or NAK advertises the most recent sequenced datagram.
+	// It can reveal a lost tail packet even when the incoming receipt queue is empty.
+	const bool PeerFeedback = Flags == EACEPacketHeaderFlags::AckSequence || Flags == EACEPacketHeaderFlags::RequestRetransmit;
 	if (bEncrypted) LastServerPacketAt = ReceivedAt;
+	if (PeerFeedback && IssacServer && (bHasServerAck ? (ServerAckSequence > 0 && ServerAckSequence < NextPacketSequence)
+		: !RetransmitSequences.IsEmpty()) && OptionalBytes.Num() == PayloadSize)
+	{
+		LastValidControlAt = ReceivedAt;
+		HighestServerSequence = FMath::Max(HighestServerSequence, Sequence);
+	}
 	if (!RetransmitSequences.IsEmpty()) RecordLinkTraffic(ReceivedAt, 0, RetransmitSequences.Num());
 	if (bHasNetError && (NetErrorStringId || NetErrorTableId))
 	{
@@ -1046,20 +1057,11 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 	}
 
 	// Server AckSequence optional: prune C2S send cache (order-insensitive, like ACE).
-	if (bHasServerAck)
+	if (bHasServerAck && ServerAckSequence > LastPeerAck && ServerAckSequence < NextPacketSequence)
 	{
-		TArray<uint32> ToRemove;
-		for (const auto& Pair : CachedC2SPackets)
-		{
-			if (Pair.Key < ServerAckSequence)
-			{
-				ToRemove.Add(Pair.Key);
-			}
-		}
-		for (uint32 Seq : ToRemove)
-		{
-			CachedC2SPackets.Remove(Seq);
-		}
+		LastPeerAck = ServerAckSequence;
+		for (auto It = CachedC2SPackets.CreateIterator(); It; ++It)
+			if (It.Key() < ServerAckSequence) It.RemoveCurrent();
 	}
 
 	const bool bAckOnly = Flags == EACEPacketHeaderFlags::AckSequence;
@@ -1076,6 +1078,7 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 		return; // duplicate / already handled
 	}
 
+	HighestServerSequence = FMath::Max(HighestServerSequence, Sequence);
 	// Queue even the missing packet itself so it shares the same dispatch limit
 	// as the backlog it releases. Do not overwrite a packet already retained.
 	if (!OutOfOrderS2CPackets.Contains(Sequence))
@@ -1085,6 +1088,7 @@ void FACESession::HandleDatagram(const uint8* Data, int32 Size, bool /*bFromS2CS
 			ConnectionError = TEXT("Too many unacknowledged network packets. Please reconnect to the server.");
 			Log(ConnectionError); SetState(EACESessionState::Failed); return;
 		}
+		RejectedS2CPackets.Remove(Sequence);
 		FPendingS2CPacket& Pending = OutOfOrderS2CPackets.Add(Sequence);
 		Pending.Flags = Flags;
 		Pending.Fragments = MoveTemp(Fragments);
@@ -1105,7 +1109,6 @@ void FACESession::ProcessOrderedS2CPacket(uint32 Sequence, EACEPacketHeaderFlags
 	{
 		RequestedS2CPackets.Remove(Sequence);
 		RejectedS2CPackets.Remove(Sequence);
-		bNeedAck = true;
 	}
 
 	// Late retransmissions must not move the synchronized world clock backwards.
@@ -1118,26 +1121,41 @@ void FACESession::ProcessOrderedS2CPacket(uint32 Sequence, EACEPacketHeaderFlags
 	for (const FReceivedFragment& Fragment : Fragments) ProcessReceivedFragment(Fragment, ReceivedAt);
 }
 
-void FACESession::RequestMissingS2CPackets(double Now)
+void FACESession::SendPacketFeedback(double Now)
 {
-	if (OutOfOrderS2CPackets.IsEmpty() || Now - LastRequestForRetransmitTime < 1.0) return;
-	uint32 Highest = LastReceivedPacketSequence;
-	double Oldest = Now;
-	for (const auto& Pair : OutOfOrderS2CPackets)
+	// SharedNet::EnqueuePak and EnqueueNaks use one timestamp. A lost ACK
+	// must be sent again even if the gameplay stream is idle.
+	const double Elapsed = Now - LastPacketFeedbackAt;
+	const uint32 Receipts = uint32(OutOfOrderS2CPackets.Num() + RejectedS2CPackets.Num());
+	if (HighestServerSequence - LastReceivedPacketSequence == Receipts)
 	{
-		Highest = FMath::Max(Highest, Pair.Key);
-		Oldest = FMath::Min(Oldest, Pair.Value.ReceivedAt);
+		if (Elapsed < 2.0) return;
+		FACEBinaryWriter Body;
+		Body.WriteUInt32(HighestServerSequence);
+		SendRawPacket(EACEPacketHeaderFlags::AckSequence, Body.GetData(), {}, false, false, ClientId);
 	}
-	// Allow normal UDP reordering, then retry even a single hole when no more
-	// packets arrive. Waiting for three later packets could stall the world forever.
-	if (Now - Oldest < .15) return;
-	TArray<uint32> Missing;
-	for (uint32 Seq = LastReceivedPacketSequence + 1; Seq < Highest && Missing.Num() < 115; ++Seq)
-		if (!OutOfOrderS2CPackets.Contains(Seq) && !RejectedS2CPackets.Contains(Seq)) Missing.Add(Seq);
-	if (Missing.IsEmpty()) return;
-	for (uint32 Sequence : Missing) RequestedS2CPackets.Add(Sequence);
-	SendRequestRetransmit(Missing);
-	LastRequestForRetransmitTime = Now;
+	else
+	{
+		if (Elapsed <= 0.6) return;
+		TArray<uint32> Missing;
+		// ReceiverData::GetNaks serializes at most 114 IDs per request.
+		for (uint32 Seq = LastReceivedPacketSequence; Seq < HighestServerSequence && Missing.Num() < 114;)
+		{
+			++Seq;
+			if (!OutOfOrderS2CPackets.Contains(Seq) && !RejectedS2CPackets.Contains(Seq)) Missing.Add(Seq);
+		}
+		if (Missing.IsEmpty()) return;
+		for (uint32 Seq : Missing) RequestedS2CPackets.Add(Seq);
+		SendRequestRetransmit(Missing);
+		++GapRequests;
+		if (!LastGapLogAt || Now - LastGapLogAt >= 30.0)
+		{
+			UE_LOG(LogTemp, Log, TEXT("ACE: requesting missing server packets: first=%u count=%d highest=%u (request %u)"),
+				Missing[0], Missing.Num(), HighestServerSequence, GapRequests);
+			LastGapLogAt = Now;
+		}
+	}
+	LastPacketFeedbackAt = Now;
 }
 
 void FACESession::DrainOutOfOrderS2C(double FrameStartedAt)
@@ -1188,7 +1206,7 @@ void FACESession::DrainOutOfOrderS2C(double FrameStartedAt)
 		if (Receipt ? !Receipt->bDispatched : !RejectedS2CPackets.Contains(Seq)) break;
 		OutOfOrderS2CPackets.Remove(Seq);
 		RequestedS2CPackets.Remove(Seq); RejectedS2CPackets.Remove(Seq);
-		LastReceivedPacketSequence = Seq; bNeedAck = true;
+		LastReceivedPacketSequence = Seq;
 	}
 }
 
@@ -1351,12 +1369,14 @@ void FACESession::HandleServerRequestRetransmit(const TArray<uint32>& Sequences)
 			if (SocketC2S && ServerC2SAddr.IsValid())
 			{
 				int32 Sent = 0;
-				SocketC2S->SendTo(Packet.GetData(), Packet.Num(), Sent, *ServerC2SAddr);
+				if (SocketC2S->SendTo(Packet.GetData(), Packet.Num(), Sent, *ServerC2SAddr) && Sent == Packet.Num())
+					++RetransmitsSent;
 			}
 		}
 		else
 		{
 			Missing.Add(Seq);
+			++RetransmitsUnavailable;
 		}
 	}
 	if (Missing.Num() > 0)
@@ -1382,17 +1402,10 @@ void FACESession::CacheOutboundPacket(uint32 Sequence, EACEPacketHeaderFlags Fla
 	Entry.IsaacXor = IsaacXor;
 	Entry.PayloadHash = PayloadHash;
 	Entry.Payload = PayloadAfterHeader;
-	// Bound cache — prune oldest if huge (server ACK normally clears).
-	constexpr int32 MaxCached = 512;
-	if (CachedC2SPackets.Num() > MaxCached)
-	{
-		uint32 MinSeq = MAX_uint32;
-		for (const auto& Pair : CachedC2SPackets)
-		{
-			MinSeq = FMath::Min(MinSeq, Pair.Key);
-		}
-		CachedC2SPackets.Remove(MinSeq);
-	}
+	// SentPacketStore retains sequenced payloads until the peer's cumulative ACK.
+	// Bound fallback storage for peers that never ACK, without scanning the map per send.
+	if (Sequence > FACECryptoSystem::MaxSequenceLead)
+		CachedC2SPackets.Remove(Sequence - FACECryptoSystem::MaxSequenceLead);
 }
 
 uint32 FACESession::HeaderHash32(uint32 Sequence, EACEPacketHeaderFlags Flags, uint16 Id, uint16 Time, uint16 Size, uint16 Iteration)
@@ -1556,16 +1569,18 @@ void FACESession::SendRawPacket(
 
 	uint32 Sequence = 0;
 	const bool bIsNak = EnumHasAnyFlags(Flags, EACEPacketHeaderFlags::RequestRetransmit);
-	// Mirror ACE.Server FlushPackets: only exact AckSequence (no other flags) or NAK
-	// reuse CurrentValue without consuming a sequence slot.
+	// Standalone retail feedback repeats the most recently sent sequence.
+	// An empty ACK (RejectRetransmit) is also disposable in retail FlowQueue.
+	const bool bStandaloneFeedback = Flags == EACEPacketHeaderFlags::AckSequence || bIsNak
+		|| Flags == EACEPacketHeaderFlags::RejectRetransmit;
 	if (EnumHasAnyFlags(Flags, EACEPacketHeaderFlags::LoginRequest) ||
 		EnumHasAnyFlags(Flags, EACEPacketHeaderFlags::ConnectResponse | EACEPacketHeaderFlags::CICMDCommand))
 	{
 		Sequence = 0;
 	}
-	else if (Flags == EACEPacketHeaderFlags::AckSequence || bIsNak)
+	else if (bStandaloneFeedback)
 	{
-		Sequence = NextPacketSequence;
+		Sequence = NextPacketSequence - 1;
 	}
 	else
 	{
@@ -1615,8 +1630,8 @@ void FACESession::SendRawPacket(
 	W16(16, PayloadSize);
 	W16(18, Iteration);
 
-	// Cache for server NAK retransmit (seq >= 2, not NAK itself).
-	if (Sequence >= 2 && !bIsNak)
+	// A disposable control must never overwrite the sequenced packet it refers to.
+	if (Sequence >= 2 && !bStandaloneFeedback)
 	{
 		TArray<uint8> PayloadAfterHeader;
 		PayloadAfterHeader.Append(Packet.GetData() + PacketHeaderSize, PayloadSize);
@@ -1676,19 +1691,6 @@ void FACESession::SendGameAction(uint32 ActionType, const TArray<uint8>& ActionP
 		CursorUseWaits.RemoveAll([Now](const auto& Wait){return Wait.Value<=Now;});
 		CursorUseWaits.Emplace(ActionType,Now+30.);
 	}
-}
-
-void FACESession::SendAckIfNeeded()
-{
-	if (!bNeedAck || !IssacClient)
-	{
-		return;
-	}
-	FACEBinaryWriter Body;
-	Body.WriteUInt32(LastReceivedPacketSequence);
-	SendRawPacket(EACEPacketHeaderFlags::AckSequence | EACEPacketHeaderFlags::EncryptedChecksum,
-		Body.GetData(), {}, false, true, ClientId);
-	bNeedAck = false;
 }
 
 void FACESession::SendEchoResponse(float ClientTime)
@@ -6183,7 +6185,8 @@ FACELinkStatus FACESession::GetLinkStatusAt(double Now) const
 {
 	FACELinkStatus Status = LinkStatus;
 	Status.bConnected = State >= EACESessionState::CharacterSelect && State < EACESessionState::Failed;
-	Status.SecondsSinceLastPacket = LastServerPacketAt > 0.0 ? FMath::Max(0.0, Now - LastServerPacketAt) : 0.f;
+	const double LastValidPacket = FMath::Max(LastServerPacketAt, LastValidControlAt);
+	Status.SecondsSinceLastPacket = LastValidPacket > 0.0 ? FMath::Max(0.0, Now - LastValidPacket) : 0.f;
 	uint64 Sent = 0, Retransmits = 0;
 	const int64 Second = FMath::FloorToInt64(Now);
 	for (const auto& Bucket : LinkTraffic)

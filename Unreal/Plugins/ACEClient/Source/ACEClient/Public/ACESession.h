@@ -1074,7 +1074,6 @@ private:
 	void SendGameAction(uint32 ActionType, const TArray<uint8>& ActionPayload, uint16 Queue);
 	void SendRawPacket(EACEPacketHeaderFlags Flags, const TArray<uint8>& Body, const TArray<TArray<uint8>>& Fragments, bool bToS2CPort, bool bEncrypted, uint16 HeaderId);
 	uint16 PacketIntervalAt(double Now) const;
-	void SendAckIfNeeded();
 	void SendEchoResponse(float ClientTime);
 	/** Cleartext C2S NAK — retail PacketHeaderFlags.RequestRetransmit (no EncryptedChecksum). */
 	void SendRequestRetransmit(const TArray<uint32>& MissingSequences);
@@ -1085,7 +1084,7 @@ private:
 	void DrainOutOfOrderS2C(double FrameStartedAt = 0.0);
 	double NetworkDispatchAge(double Now) const;
 	double NetworkPumpBudgetSeconds(bool bSocketBacklog) const;
-	void RequestMissingS2CPackets(double Now);
+	void SendPacketFeedback(double Now);
 	void ProcessReceivedFragment(const FReceivedFragment& Fragment, double ReceivedAt = FPlatformTime::Seconds());
 	void ResetReceivedMessages();
 	void RemovePartialMessage(uint64 BlobId);
@@ -1122,7 +1121,7 @@ private:
 	TArray<FACEServerPopup> ServerPopups;
 	uint64 NextServerPopupId = 0;
 	double LastServerPacketAt = 0.0;
-	double LastServerDatagramAt = 0.0;
+	double LastServerDatagramAt = 0.0, LastValidControlAt = 0.0, LastTransportTickAt = 0.0;
 	double LastReceivePortKeepaliveAt = 0.0;
 	// Mobile networks can expire the inbound UDP mapping after only 60 seconds.
 	double ReceivePortKeepaliveInterval = PLATFORM_ANDROID ? 20.0 : 110.0;
@@ -1177,8 +1176,9 @@ private:
 	uint32 NextGameActionSequence = 1;
 	/** Contiguous S2C cursor (server PacketSequence first data is typically 2). */
 	uint32 LastReceivedPacketSequence = 1;
-	float AckTimer = 0.f;
-	double LastRequestForRetransmitTime = 0.0;
+	uint32 HighestServerSequence = 1, LastPeerAck = 1;
+	double LastPacketFeedbackAt = 0.0, LastGapLogAt = 0.0;
+	uint32 GapRequests = 0, RetransmitsSent = 0, RetransmitsUnavailable = 0;
 	TMap<uint32, FCachedC2SPacket> CachedC2SPackets;
 	TMap<uint32, FPendingS2CPacket> OutOfOrderS2CPackets;
 	TQueue<uint32> PendingS2CDispatch;
@@ -1219,7 +1219,6 @@ private:
 	float ConnectResponseRetryTimer = 0.f;
 	float CharacterListWaitTimer = 0.f;
 	int32 ConnectResponseRetriesSent = 0;
-	bool bNeedAck = false;
 	bool bEnteredWorldSent = false;
 	int32 PendingEnterCharacterId = 0;
 	bool bLoginCompleteSent = false;

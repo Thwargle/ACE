@@ -505,7 +505,9 @@ void UACEEffectLightSubsystem::RefreshLights(float DeltaSeconds)
 	}
 	const bool bMobile = GetWorld()->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1;
 	const int32 LightingQuality = ACERuntimeOptions::DynamicLightingQuality();
-	const int32 BudgetLimit = LightingQuality == 0 ? 0 : LightingQuality == 1 ? 2 : 64;
+	// Render::SetDegradeLevelInternal starts at seven dynamic lights at neutral detail.
+    // Keep the authored room vertex lights and omit the enhanced shadow-casting fixtures.
+    const int32 BudgetLimit = ACERuntimeOptions::ClassicRendering() ? ACERuntimeOptions::ClassicDynamicLightLimit : LightingQuality == 0 ? 0 : LightingQuality == 1 ? 2 : 64;
 	const int32 Budget = FMath::Clamp(bMobile ? CVarEffectLightBudgetMobile.GetValueOnGameThread()
 		: CVarEffectLightBudget.GetValueOnGameThread(), 0, BudgetLimit);
 	int32 FixtureMode=0;

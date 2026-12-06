@@ -691,8 +691,33 @@ bool FACEYaraqArtworkTest::RunTest(const FString&)
 		} while (!Paving && FPlatformTime::Seconds()<Deadline);
 		if (!TestNotNull(TEXT("Live road material has a dedicated paving texture"), Paving)) return false;
 		TestEqual(TEXT("GPU paving retains the installed top mip"), int32(Paving->GetSurfaceWidth()), ActiveEnvironment()->Terrain(32)->Width);
-		const auto After = Capture(TEXT("road-ac2.png"));
+        const auto WaitForArtwork = [&]()
+        {
+            const double Timeout = FPlatformTime::Seconds()+30;
+            while (Dat->ActiveLandblockBuilds.GetValue() && FPlatformTime::Seconds()<Timeout)
+            {
+                FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+                FPlatformProcess::Sleep(.01f);
+            }
+            // Workers enqueue one material update per code before decrementing the counter.
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            TestEqual(TEXT("All resident Yaraq road sections finished refreshing"), Dat->ActiveLandblockBuilds.GetValue(), 0);
+        };
+        WaitForArtwork();
+        const auto After = Capture(TEXT("road-ac2.png"));
 		TestTrue(TEXT("Rendered Yaraq road view changes on import"), Compare(Before,After)>500);
+        // Stay in this landblock and keep the same camera and material while the live tile is rebuilt.
+        const auto CaptureToggle = [&](const TCHAR* Name)
+        {
+            ACERuntimeOptions::ToggleClassicRendering();
+            Dat->ConsumeLandMeshReloadRequest();
+            WaitForArtwork();
+            return Capture(Name);
+        };
+        const auto Classic = CaptureToggle(TEXT("road-classic-toggle.png"));
+        TestTrue(TEXT("Classic profile changes the rendered road"), Compare(After,Classic)>500);
+        const auto Restored = CaptureToggle(TEXT("road-restored-toggle.png"));
+        TestTrue(TEXT("Toggling twice restores the same rendered road"), Compare(After,Restored)<50);
 		return !HasAnyErrors();
 	}
 	if (Shore)

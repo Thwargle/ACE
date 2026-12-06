@@ -48,7 +48,7 @@ namespace
 bool SavedFarTerrainCheck(const FString& Key)
 {
  // Legacy profiles used a zero radius to disable terrain.
- return Key == PersonalFarTerrain::OptionKey ? PersonalFarTerrain::IsOn() : ACERuntimeOptions::Get(*Key) > .5f;
+ return Key == PersonalFarTerrain::OptionKey ? PersonalFarTerrain::IsConfigured() : ACERuntimeOptions::Get(*Key) > .5f;
 }
 }
 
@@ -599,7 +599,7 @@ void UACEVideoSettingsWidget::ChangeUniformDungeonLighting(bool bEnabled)
 
 void UACEVideoSettingsWidget::ChangeLegionsSky(bool bEnabled)
 {
- if (LoadingSettings || bEnabled==ACERuntimeOptions::LegionsSky()) return;
+ if (LoadingSettings || bEnabled==(ACERuntimeOptions::Get(TEXT("LegionsSky")) > .5f)) return;
  ACERuntimeOptions::Set(TEXT("LegionsSky"),bEnabled ? 1.f : 0.f);
  ACERuntimeOptions::Apply();
 }
@@ -610,7 +610,7 @@ void UACEVideoSettingsWidget::RefreshLegionsOptions()
  bool HasEnvironment=false, HasCards=false, HasDerethTrees=false, HasGroundDetail=false, HasBoulders=false;
  const bool HasSky=ACELegionsSky::HasCache(nullptr,&HasEnvironment,&HasCards,&HasDerethTrees,&HasGroundDetail,&HasBoulders);
  LegionsSky->SetIsEnabled(HasSky);
- LegionsSky->SetIsChecked(HasSky && ACERuntimeOptions::LegionsSky());
+ LegionsSky->SetIsChecked(HasSky && (ACERuntimeOptions::Get(TEXT("LegionsSky")) > .5f));
  for (const auto& Choice : LegionsEnvironmentChecks)
  {
   const bool Available=Choice.Key==TEXT("LegionsGroundCover") ? HasCards : Choice.Key==TEXT("LegionsBoulders") ? HasBoulders : HasEnvironment;
