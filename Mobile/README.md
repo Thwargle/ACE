@@ -43,11 +43,13 @@ Unlock the device and authorize USB debugging when prompted. Later APK updates r
 the copied DATs and settings; initial DAT setup still requires this USB helper.
 
 If the app closes on launch, long-press **AC:Unreal Mobile**, choose **Startup report**,
-and tap **Copy report**. Paste the report into your support message. Then try
-**Start with OpenGL** from the same shortcut menu. To collect more detail, reconnect the device
-before retrying and run the command below. It saves the model, Android version,
-GPU, recent exit reasons where available, and matching app log lines in
-`Mobile/Logs/Install/Phone-Startup-*.txt`.
+and tap **Copy report**. Paste the report into your support message. For detailed
+logs, connect the unlocked tablet to a Windows PC with USB debugging enabled
+and double-click `Collect-Android-Logs.cmd`. It finds the device, collects the
+original exit, retries a normal launch and OpenGL on supported builds, and saves
+an `ACUnreal-Android-Logs-*.zip` beside the tool. It downloads Google's
+platform-tools if ADB is missing. The PowerShell command also accepts a device
+serial and an optional `-OutputDirectory`.
 
 ```powershell
 ./Mobile/Diagnose-Android.ps1 -Serial 'YOUR_DEVICE_SERIAL' -AdbPath 'C:/Android/platform-tools/adb.exe'
