@@ -42,8 +42,9 @@ in their original repository structure: the installer uses the shared DAT-transf
 Unlock the device and authorize USB debugging when prompted. Later APK updates retain
 the copied DATs and settings; initial DAT setup still requires this USB helper.
 
-If the app closes on launch, long-press the **AC:Unreal Mobile** icon and choose
-**Start with OpenGL**. To investigate the original exit, reconnect the device
+If the app closes on launch, long-press **AC:Unreal Mobile**, choose **Startup report**,
+and tap **Copy report**. Paste the report into your support message. Then try
+**Start with OpenGL** from the same shortcut menu. To collect more detail, reconnect the device
 before retrying and run the command below. It saves the model, Android version,
 GPU, recent exit reasons where available, and matching app log lines in
 `Mobile/Logs/Install/Phone-Startup-*.txt`.

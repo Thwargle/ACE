@@ -6,6 +6,11 @@
   </init>
   <androidManifestUpdates>
     <if condition="isPhone"><true>
+      <addElements tag="application">
+        <activity android:name="com.acecommunity.mobile.StartupReportActivity"
+                  android:exported="true" android:process=":diagnostics"
+                  android:theme="@android:style/Theme.Material.Light.Dialog.Alert" />
+      </addElements>
       <loopElements tag="activity">
         <setStringFromAttribute result="activityName" tag="$" name="android:name" />
         <setBoolIsEqual result="isGameActivity" arg1="$S(activityName)" arg2="com.epicgames.unreal.GameActivity" />
@@ -35,6 +40,7 @@
     <if condition="isPhone"><true>
       <copyFile src="$S(PluginDir)/Android/ace_phone_shortcuts.xml" dst="$S(BuildDir)/res/xml/ace_phone_shortcuts.xml" />
       <copyFile src="$S(PluginDir)/Android/ace_phone_strings.xml" dst="$S(BuildDir)/res/values/ace_phone_strings.xml" />
+      <copyFile src="$S(PluginDir)/Android/StartupReportActivity.java" dst="$S(BuildDir)/src/com/acecommunity/mobile/StartupReportActivity.java" />
     </true></if>
     <copyFile src="$S(PluginDir)/Android/ACEUpdater.java" dst="$S(BuildDir)/src/com/acecommunity/updates/ACEUpdater.java" />
     <copyFile src="$S(PluginDir)/Android/ACEUpdateReceiver.java" dst="$S(BuildDir)/src/com/acecommunity/updates/ACEUpdateReceiver.java" />

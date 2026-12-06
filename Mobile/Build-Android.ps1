@@ -72,6 +72,10 @@ $shortcut = & $aapt dump xmltree $apk res/xml/ace_phone_shortcuts.xml | Out-Stri
 if ($LASTEXITCODE -ne 0 -or !$shortcut.Contains('com.acecommunity.acunreal.mobile.OPENGL')) {
     throw 'Missing OpenGL recovery shortcut.'
 }
+$reportActivity = 'com.acecommunity.mobile.StartupReportActivity'
+if (!$shortcut.Contains($reportActivity) -or !$manifest.Contains($reportActivity)) {
+    throw 'Missing phone startup report activity or launcher shortcut.'
+}
 Get-FileHash -LiteralPath $apk -Algorithm SHA256
 [ordered]@{package='com.acecommunity.acunreal.mobile';versionCode=$code;version=$version;bytes=(Get-Item $apk).Length;sha256=(Get-FileHash $apk -Algorithm SHA256).Hash} |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'android-manifest.json') -Encoding utf8

@@ -1,9 +1,7 @@
-# AC:Unreal / AC:VR v171
+# AC:Unreal / AC:VR v172
 
-Windows, PC VR, Linux, Quest and the Android preview share version **2026.12.05.171**.
+Windows, PC VR, Linux, Quest and the Android preview share version **2026.12.05.172**.
 
-- Crowded areas take less work to render. In the 720p Yaraq benchmark, adding 32 equipped characters increased draw calls by 57 per frame, down from 1,987. Average frame rate with the crowd rose from 152 to 195 FPS on the test PC.
-- On desktop, unlock the UI to resize the 3D game view from any edge or corner. Players can reserve space around the view for chat, inventory and other panels.
-- With **Classic movement** enabled, hotkey poses such as **G** to sit cancel forward movement and autorun. Chat emotes such as `*sit*` still allow sliding.
-- The UCM Log window now offers **Reduce logging** and **Clean log files**. Players can pause automatic log writes or remove archived logs. A read-only UCM log no longer causes repeated blocking file-replacement attempts.
-- The Android preview now includes Vulkan and OpenGL ES 3.2, with ASTC and ETC2 textures. If a phone or tablet closes on launch, long-press **AC:Unreal Mobile** and choose **Start with OpenGL** to try the alternate renderer.
+- The Windows client now includes the certificate bundle it uses to verify HTTPS downloads. This fixes Plugin Manager installs and updates that failed with libcurl error 60 when Windows lacked the issuer for GitHub's certificate.
+- After updating from v170 or v171, open **Plugin Manager**, choose **Refresh**, and retry **Install** or **Update**. The installer preserves existing plugins and settings.
+- On Android, long-press **AC:Unreal Mobile** and choose **Startup report** to copy the device details and recent game exits for support, even if the game closes before login.
