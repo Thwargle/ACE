@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "Engine/ViewportSplitScreen.h"
 #include "ACETypes.h"
 #include "ACELandingMotion.h"
 #include "ACECollisionBody.h"
@@ -223,6 +224,7 @@ public:
 
 	/** Retail manual combat entry: clear held commands and send the stop before the action. */
 	void PrepareManualCombat(bool bFinishJump = false);
+	void PlayLocalEmoteMotion(uint32 Motion, bool bHoldPose);
 	bool IsJumpAirborne() const { return bJumpAirborne; }
 
 	/** Exact server Position.CylinderDistance using Setup radius/height (returns edge distance in cm). */
@@ -326,6 +328,7 @@ protected:
 	float ForwardAxis = 0.f;
 	TMap<FKey,uint64> MovementKeyPressOrder;
 	uint64 MovementSuppressionSequence = 0;
+	uint64 EmoteForwardSequence = 0;
 	// Held input predating server Reading must not reclaim control every frame.
 	uint64 ReadingMovementSequence = 0;
 	uint64 MovementKeySequence = 0;
@@ -492,6 +495,11 @@ protected:
 	FVector CameraSlopeLastPosition = FVector::ZeroVector;
 	bool bHaveCameraSlopePosition = false;
 	void ApplyRetailCameraFov();
+	void UpdateDesktopWorldView(bool bDesktop);
+	FIntRect GetWorldViewPixels() const;
+	bool IsInWorldView(float X, float Y) const;
+	bool bWorldViewInset = false;
+	FPerPlayerSplitscreenData PreviousSinglePlayerLayout;
 	void ApplyRetailCameraPivot(USpringArmComponent* Boom, UCapsuleComponent* Capsule) const;
 	void ApplyCameraOffset(USpringArmComponent* Boom, float OffsetYAc, float OffsetZAc, float PitchDegrees, bool bKeepYaw);
 	void SetCameraInHead(USpringArmComponent* Boom, bool bInHead);

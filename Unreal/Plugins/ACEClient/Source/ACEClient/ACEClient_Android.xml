@@ -1,15 +1,70 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root xmlns:android="http://schemas.android.com/apk/res/android">
+  <init>
+    <setStringFromProperty result="packageName" ini="Engine" section="/Script/AndroidRuntimeSettings.AndroidRuntimeSettings" property="PackageName" default="" />
+    <setBoolIsEqual result="isPhone" arg1="$S(packageName)" arg2="com.acecommunity.acunreal.mobile" />
+  </init>
   <androidManifestUpdates>
+    <if condition="isPhone"><true>
+      <loopElements tag="activity">
+        <setStringFromAttribute result="activityName" tag="$" name="android:name" />
+        <setBoolIsEqual result="isGameActivity" arg1="$S(activityName)" arg2="com.epicgames.unreal.GameActivity" />
+        <if condition="isGameActivity"><true>
+          <addElements tag="$">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/ace_phone_shortcuts" />
+          </addElements>
+        </true></if>
+      </loopElements>
+      <!-- Vulkan-capable phones can expose GLES 3.0/3.1. The launch check
+           handles the alternative renderer requirement that a manifest cannot express. -->
+      <loopElements tag="uses-feature">
+        <setStringFromAttribute result="glVersion" tag="$" name="android:glEsVersion" />
+        <setBoolIsEqual result="requiresES32" arg1="$S(glVersion)" arg2="0x00030002" />
+        <if condition="requiresES32"><true>
+          <removeAttribute tag="$" name="android:glEsVersion" />
+          <addAttribute tag="$" name="android:glEsVersion" value="0x00030000" />
+        </true></if>
+      </loopElements>
+    </true></if>
     <addPermission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <addElements tag="application">
       <receiver android:name="com.acecommunity.updates.ACEUpdateReceiver" android:exported="false" />
     </addElements>
   </androidManifestUpdates>
   <prebuildCopies>
+    <if condition="isPhone"><true>
+      <copyFile src="$S(PluginDir)/Android/ace_phone_shortcuts.xml" dst="$S(BuildDir)/res/xml/ace_phone_shortcuts.xml" />
+      <copyFile src="$S(PluginDir)/Android/ace_phone_strings.xml" dst="$S(BuildDir)/res/values/ace_phone_strings.xml" />
+    </true></if>
     <copyFile src="$S(PluginDir)/Android/ACEUpdater.java" dst="$S(BuildDir)/src/com/acecommunity/updates/ACEUpdater.java" />
     <copyFile src="$S(PluginDir)/Android/ACEUpdateReceiver.java" dst="$S(BuildDir)/src/com/acecommunity/updates/ACEUpdateReceiver.java" />
   </prebuildCopies>
+  <gameActivityProcessSystemInfoThreadAfterConfigRulesAdditions>
+    <insert><![CDATA[
+    // Apply after the rules cache is read and before native startup. This
+    // launch uses UE's OpenGL profile without changing the player's settings.
+    if (aceOpenGLLaunch()) {
+        ConfigRulesVars.put("Profile", "Android_Default");
+    }
+    ]]></insert>
+  </gameActivityProcessSystemInfoThreadAfterConfigRulesAdditions>
+  <gameActivityBeforeConfigRulesAppliedAdditions>
+    <insert><![CDATA[
+    // UE has finished probing EGL here. An unknown version should still get
+    // the normal engine startup path, including its device-profile selection.
+    if (ConfigRulesRunResult && "com.acecommunity.acunreal.mobile".equals(getPackageName())
+        && OpenGLVersion != null && OpenGLVersion.matches("(?:[12]\\.\\d+|3\\.[01])")
+        && (aceOpenGLLaunch() || !getPackageManager().hasSystemFeature("android.hardware.vulkan.version", 0x00401000))) {
+        ForceExitCaption = "AC:Unreal Mobile";
+        ForceExitMessage = "This phone reports OpenGL ES " + OpenGLVersion
+            + ". The game needs OpenGL ES 3.2 or a supported Vulkan 1.1 driver.";
+        ForceExitQuitButtonText = "Close";
+        bForceGameEndWithWarning = false;
+        bForceGameEndWithError = true;
+        ConfigRulesRunResult = false;
+    }
+    ]]></insert>
+  </gameActivityBeforeConfigRulesAppliedAdditions>
   <gameActivityOnCreateAdditions>
     <insert><![CDATA[
     if (!getPackageName().equals("com.acecommunity.acunreal.mobile")) {
@@ -41,6 +96,10 @@
   </gameActivityOnCreateAdditions>
   <gameActivityClassAdditions>
     <insert><![CDATA[
+    private boolean aceOpenGLLaunch() {
+        return "com.acecommunity.acunreal.mobile".equals(getPackageName())
+            && "com.acecommunity.acunreal.mobile.OPENGL".equals(getIntent().getAction());
+    }
     public String AndroidThunkJava_ACEUpdateDirectory() {
         return com.acecommunity.updates.ACEUpdater.directory(this).getAbsolutePath();
     }

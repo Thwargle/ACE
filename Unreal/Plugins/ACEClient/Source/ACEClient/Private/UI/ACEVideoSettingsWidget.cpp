@@ -301,7 +301,7 @@ TSharedRef<SWidget> UACEVideoSettingsWidget::RebuildWidget()
  Section(TEXT("Input Options"));
  ClassicMovement=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("ClassicMovement"));
  ClassicMovement->SetWidgetStyle(RoundToggle); ClassicMovement->SetContent(Label(TEXT("Classic movement"))); Box->AddChild(Fixed(ClassicMovement,272,20));
- UACEHoverTooltipWidget::SetWidgetTooltip(ClassicMovement,FText::FromString(TEXT("Use retail spellcasting movement. Forward and backward travel waits for the casting animation. You can strafe, turn, and jump when the gesture permits.")));
+ UACEHoverTooltipWidget::SetWidgetTooltip(ClassicMovement,FText::FromString(TEXT("Use retail movement during spells and emotes. Walking waits for the animation. Each pose determines whether you can sidestep, turn, or jump.")));
  StationaryMissileAttacks=WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(),TEXT("StationaryMissileAttacks"));
  StationaryMissileAttacks->SetWidgetStyle(RoundToggle); StationaryMissileAttacks->SetContent(Label(TEXT("Stand still to shoot"))); Box->AddChild(Fixed(StationaryMissileAttacks,272,20));
  UACEHoverTooltipWidget::SetWidgetTooltip(StationaryMissileAttacks,FText::FromString(TEXT("Stop walking, running or strafing and land before firing a missile weapon. You can turn to aim.")));

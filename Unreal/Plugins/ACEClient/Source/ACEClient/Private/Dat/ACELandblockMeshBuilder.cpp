@@ -1184,7 +1184,7 @@ void FACELandblockMeshBuilder::HydrateSectionBakes(FACEBuiltLandblockMesh& Mesh,
     }
 }
 
-bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldScale, FACEBuiltLandblockMesh& OutMesh)
+bool FACELandblockMeshBuilder::ReadLandblockSamples(uint32 LandblockId, FACEBuiltLandblockMesh& OutMesh)
 {
 	OutMesh = FACEBuiltLandblockMesh();
 	OutMesh.LandblockId = LandblockId;
@@ -1192,8 +1192,6 @@ bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldSca
 	{
 		return false;
 	}
-	const bool bHaveTex = EnsureTexMerge() && Textures != nullptr;
-
 	const uint32 FileId = (LandblockId & 0xFFFF0000) | 0xFFFF;
 	TArray<uint8> Blob;
 	if (!Cell->ReadFile(FileId, Blob))
@@ -1209,6 +1207,24 @@ bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldSca
 		return false;
 	}
 
+	for (int32 I = 0; I < VertexDim * VertexDim; ++I)
+	{
+		const uint8 HeightIndex = LB.Height[I];
+		OutMesh.HeightsAc[I] = LandHeightTable.IsValidIndex(HeightIndex) ? LandHeightTable[HeightIndex] : 0.f;
+		OutMesh.Terrain[I] = LB.Terrain[I];
+	}
+	OutMesh.bHasHeights = true;
+	OutMesh.bHasTerrain = true;
+	return true;
+}
+
+bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldScale, FACEBuiltLandblockMesh& OutMesh)
+{
+	if (!ReadLandblockSamples(LandblockId, OutMesh))
+	{
+		return false;
+	}
+	const bool bHaveTex = EnsureTexMerge() && Textures != nullptr;
 	TArray<FVector> GridVerts;
 	TArray<FVector> GridNormals;
 	TArray<FLinearColor> GridColors;
@@ -1220,14 +1236,11 @@ bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldSca
 	{
 		for (int32 Y = 0; Y < VertexDim; ++Y)
 		{
-			const uint8 HeightIdx = LB.Height[X * VertexDim + Y];
-			const float Z = LandHeightTable.IsValidIndex(HeightIdx) ? LandHeightTable[HeightIdx] : 0.f;
-			OutMesh.HeightsAc[X * VertexDim + Y] = Z;
+			const float Z = OutMesh.HeightsAc[X * VertexDim + Y];
 			GridVerts.Add(FACEPosition::AceVectorToUnreal(FVector(X * CellSize, Y * CellSize, Z), WorldScale));
 			GridNormals.Add(FVector::UpVector);
 
-			const uint16 RawTerrain = LB.Terrain[X * VertexDim + Y];
-			OutMesh.Terrain[X * VertexDim + Y] = RawTerrain;
+			const uint16 RawTerrain = OutMesh.Terrain[X * VertexDim + Y];
 			FLinearColor Color = GetTerrainTypeColor(GetTerrainType(RawTerrain));
 			if (GetRoadType(RawTerrain) != 0)
 			{
@@ -1239,9 +1252,6 @@ bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldSca
 			GridColors.Add(Color);
 		}
 	}
-	OutMesh.bHasHeights = true;
-	OutMesh.bHasTerrain = true;
-
 	// Retail LandblockStruct.CalcCellWater → LandCell.WaterType per 24×24 cell,
 	// then LandblockStruct.water_type aggregate (EntirelyWater only if every cell is fully wet).
 	{
@@ -1358,10 +1368,10 @@ bool FACELandblockMeshBuilder::BuildLandblock(uint32 LandblockId, float WorldSca
 		{
 			const int32 I = VertIndex(CX, CY);
 			const int32 J = VertIndex(CX + 1, CY);
-			const uint16 Tr1 = LB.Terrain[I];
-			const uint16 Tr2 = LB.Terrain[J];
-			const uint16 Tr3 = LB.Terrain[J + 1];
-			const uint16 Tr4 = LB.Terrain[I + 1];
+			const uint16 Tr1 = OutMesh.Terrain[I];
+			const uint16 Tr2 = OutMesh.Terrain[J];
+			const uint16 Tr3 = OutMesh.Terrain[J + 1];
+			const uint16 Tr4 = OutMesh.Terrain[I + 1];
 			const uint32 PCode = GetPalCode(
 				GetRoadType(Tr1), GetRoadType(Tr2), GetRoadType(Tr3), GetRoadType(Tr4),
 				GetTerrainType(Tr1), GetTerrainType(Tr2), GetTerrainType(Tr3), GetTerrainType(Tr4));

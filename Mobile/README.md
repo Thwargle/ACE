@@ -1,7 +1,9 @@
 # AC:Unreal Mobile
 
 Android phone and tablet development target. This is separate from the Quest app:
-`com.acecommunity.acunreal.mobile`, landscape, ARM64, Android 10+, Vulkan/ASTC.
+`com.acecommunity.acunreal.mobile`, landscape, ARM64, Android 10+. The phone build
+includes Vulkan 1.1 and OpenGL ES 3.2 renderers and both ASTC and ETC2 textures.
+Unreal selects the renderer using the phone's GPU and driver profile.
 Compatibility and performance still require testing on physical devices. No
 Google Play publication is configured. From v142, the website offers a separate
 phone/tablet preview APK, and in-game updates use the Android artifact rather
@@ -40,6 +42,37 @@ in their original repository structure: the installer uses the shared DAT-transf
 Unlock the device and authorize USB debugging when prompted. Later APK updates retain
 the copied DATs and settings; initial DAT setup still requires this USB helper.
 
+If the app closes on launch, long-press the **AC:Unreal Mobile** icon and choose
+**Start with OpenGL**. To investigate the original exit, reconnect the device
+before retrying and run the command below. It saves the model, Android version,
+GPU, recent exit reasons where available, and matching app log lines in
+`Mobile/Logs/Install/Phone-Startup-*.txt`.
+
+```powershell
+./Mobile/Diagnose-Android.ps1 -Serial 'YOUR_DEVICE_SERIAL' -AdbPath 'C:/Android/platform-tools/adb.exe'
+```
+
+With the dual-renderer APK installed, add `-TryOpenGL` to save the original report,
+restart the game once using OpenGL, and save a second report. Opening the game
+normally from its icon uses automatic graphics selection again after the app exits.
+
+## Galaxy Tab S8+ emulator
+
+On Windows, install Android Emulator and the Android 15 (API 35) Google APIs
+x86_64 image in the project's Android SDK. With the local mobile APK built,
+run the following from the repository root in PowerShell 7.
+
+```powershell
+./Mobile/Start-TabS8Plus.ps1 -DatDirectory "C:/Turbine/Asheron's Call"
+```
+
+For subsequent launches, run `./Mobile/Start-TabS8Plus.ps1`. The virtual tablet
+keeps its APK, DATs and settings under the SDK's `avd` folder. It uses a
+2800×1752 display, 8 GB of configured RAM and the host GPU. Samsung firmware
+and Adreno driver behavior require a physical device. Google's Android 12 and
+12L images lack the Vulkan entry point `vkCmdEndRenderPass2KHR` required by
+the current Unreal build.
+
 ## Build from source
 
 From the repository root in PowerShell 7:
@@ -53,7 +86,7 @@ From the repository root in PowerShell 7:
 The build uses UE 5.8, the same Android SDK/NDK/JDK as Quest, and the shared client
 source and generated DAT runtime materials. Override the script parameters for
 different tool locations. The output is
-`Mobile/Packaged/Android_ASTC/ACUnreal-arm64.apk`.
+`Mobile/Packaged/Android_Multi/ACUnreal-arm64.apk`.
 
 Enable USB debugging and authorize the computer on the device before installing.
 The installer validates the app ID, checks Android/ARM64 support, and verifies

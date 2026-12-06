@@ -1313,33 +1313,15 @@ void UACETerrainPresenterComponent::EnsureAmbientScripts()
 	AmbientScripts->InitializeForEnvironment(WorldScale);
 }
 
-void UACETerrainPresenterComponent::RebuildAmbientSchedule(uint32 CellId)
+void UACETerrainPresenterComponent::RebuildAmbientSchedule(uint32 CellId, const FACEDatAmbientSTBDesc& Stb)
 {
 	AmbientSlots.Reset();
-	AmbientStbKey = 0;
-	// Cell 0 = pre-enter-world / unknown; never build landblock-0 STB (login leak).
-	if (CellId == 0 || IsIndoorCell(CellId))
-	{
-		return;
-	}
-	UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-	UACEDatSubsystem* Dat = GI ? GI->GetSubsystem<UACEDatSubsystem>() : nullptr;
-	if (!Dat)
-	{
-		return;
-	}
-	const FACEDatAmbientSTBDesc* Stb = nullptr;
-	if (!Dat->TryResolveAmbientSTBForCell(CellId, Stb) || !Stb)
-	{
-		return;
-	}
-	AmbientStbKey = (Stb->SoundTableId << 8) ^ static_cast<uint32>(Stb->Sounds.Num());
 	const double Now = FPlatformTime::Seconds();
-	AmbientSlots.Reserve(Stb->Sounds.Num());
-	for (const FACEDatAmbientSoundDesc& Amb : Stb->Sounds)
+	AmbientSlots.Reserve(Stb.Sounds.Num());
+	for (const FACEDatAmbientSoundDesc& Amb : Stb.Sounds)
 	{
 		FAmbientSlot Slot;
-		Slot.SoundTableId = Stb->SoundTableId;
+		Slot.SoundTableId = Stb.SoundTableId;
 		Slot.SoundType = Amb.SoundType;
 		Slot.Volume = Amb.Volume;
 		Slot.BaseChance = Amb.BaseChance;
@@ -1351,7 +1333,7 @@ void UACETerrainPresenterComponent::RebuildAmbientSchedule(uint32 CellId)
 		AmbientSlots.Add(Slot);
 	}
 	UE_LOG(LogTemp, Log, TEXT("ACE Ambient: cell=0x%08X table=0x%08X slots=%d"),
-		CellId, Stb->SoundTableId, AmbientSlots.Num());
+		CellId, Stb.SoundTableId, AmbientSlots.Num());
 }
 
 void UACETerrainPresenterComponent::TickAmbientSounds(float DeltaTime)
@@ -1371,7 +1353,7 @@ void UACETerrainPresenterComponent::TickAmbientSounds(float DeltaTime)
 		if (AmbientSlots.Num() > 0 || (AmbientScripts && AmbientScripts->IsComponentTickEnabled()))
 		{
 			AmbientSlots.Reset();
-			AmbientStbKey = 0;
+			AmbientStbIndex = INDEX_NONE;
 			if (AmbientScripts)
 			{
 				AmbientScripts->StopAllSounds();
@@ -1411,7 +1393,8 @@ void UACETerrainPresenterComponent::TickAmbientSounds(float DeltaTime)
 	if (const auto* PC=GetWorld()->GetFirstPlayerController(); PC && PC->GetPawn())
 		PlayerUe=PC->GetPawn()->GetActorLocation();
 	AmbientReachCountdown-=DeltaTime;
-	if (Dat && (AmbientListenerCell!=LastKnownCellId || AmbientReachCountdown<=0))
+	const bool bCheckSource = Dat && (AmbientListenerCell != LastKnownCellId || AmbientReachCountdown <= 0);
+	if (bCheckSource)
 	{
 		AmbientReachCountdown=.2f;
 		AmbientListenerCell=LastKnownCellId;
@@ -1436,13 +1419,14 @@ void UACETerrainPresenterComponent::TickAmbientSounds(float DeltaTime)
 	AmbientScripts->SetEnvironmentSoundGain(AmbientCurrentGain);
 	AmbientScripts->SetComponentTickEnabled(true);
 	const FACEDatAmbientSTBDesc* Stb=nullptr;
-	if (AmbientOutdoorCell && Dat && Dat->TryResolveAmbientSTBForCell(AmbientOutdoorCell,Stb) && Stb)
+	int32 StbIndex = INDEX_NONE;
+	if (bCheckSource && AmbientOutdoorCell && Dat->TryResolveAmbientSTBForCell(AmbientOutdoorCell, Stb, &StbIndex))
 	{
-		const uint32 NewKey=(Stb->SoundTableId<<8)^uint32(Stb->Sounds.Num());
-		if (NewKey!=AmbientStbKey || AmbientSlots.IsEmpty())
+		if (StbIndex != AmbientStbIndex)
 		{
 			AmbientScripts->StopAllSounds(.75f);
-			RebuildAmbientSchedule(AmbientOutdoorCell);
+			RebuildAmbientSchedule(AmbientOutdoorCell, *Stb);
+			AmbientStbIndex = StbIndex;
 		}
 	}
 	// Keep existing voices alive through the doorway. New voices originate near

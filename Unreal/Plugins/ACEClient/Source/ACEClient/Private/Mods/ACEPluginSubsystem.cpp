@@ -1,6 +1,7 @@
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEPluginDesktop.h"
 #include "Mods/ACEPluginCatalog.h"
+#include "Mods/ACEPluginFiles.h"
 #include "Mods/ACEPluginPresentation.h"
 #include "Mods/ACEPluginCastMotion.h"
 #include "ACEPluginVM.h"
@@ -45,10 +46,7 @@ namespace
     { FString Text; if (O) FJsonSerializer::Serialize(O.ToSharedRef(), TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&Text)); return Text; }
     bool Write(const FString& Path, const TSharedPtr<FJsonObject>& O)
     {
-        IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
-        const FString Temp = Path + TEXT(".tmp");
-        return FFileHelper::SaveStringToFile(Encode(O), *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)
-            && IFileManager::Get().Move(*Path, *Temp, true, true);
+        return ACEPluginFiles::SaveUtf8(Path, Encode(O));
     }
     FString String(const TSharedPtr<FJsonObject>& O, const TCHAR* Key, const FString& Default = FString())
     { FString V; return O && O->TryGetStringField(Key, V) ? V : Default; }
@@ -311,6 +309,7 @@ void UACEPluginSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     if(!GIsAutomationTesting)LegacyRestore=ACEPluginCatalog::FLegacyRestore::Prepare(*this);
     Settings = Read(UserDirectory() / TEXT("settings.json"));
     if (!Settings) Settings = MakeShared<FJsonObject>();
+    Settings->TryGetBoolField(TEXT("ucm.reduce_logging"), bReduceUCMLogging);
     UCMLog.Load(UserDirectory()/TEXT("ucm-log.json"));
     Discover();
     Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UACEPluginSubsystem::Tick), .5f);
@@ -1691,7 +1690,7 @@ bool UACEPluginSubsystem::Tick(float)
     ACE_PROFILE_SCOPE(Plugins);
     if(LegacyRestore)LegacyRestore->Tick(*this);
     TickLocalServices();
-    if(FPlatformTime::Seconds()>=NextUCMLogSave){NextUCMLogSave=FPlatformTime::Seconds()+10;FlushUCMLog();}
+    if(UCMLog.Dirty && !bReduceUCMLogging && FPlatformTime::Seconds() >= NextUCMLogSave) FlushUCMLog();
     UpdateWorldRendering();
     // VT cLogic.SchedulePoke wakes on cast completion instead of waiting for
     // the idle poll. Keep expensive presentation/background scans at their

@@ -86,6 +86,7 @@ public:
 	void NotifyAppearanceReady(bool bIsDoor = false);
 	/** Retire material backups before replacing geometry/textures on reused parts. */
 	void NotifyAppearanceChanging();
+	void RemapDissolveMaterials(const TMap<UMaterialInterface*, UMaterialInterface*>& Replacements);
 
 	/** CPhysicsObj::set_hidden starts Hidden/UnHide from the object's PE table. */
 	void SetPhysicsHidden(bool bHidden);

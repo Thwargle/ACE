@@ -742,6 +742,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ACE")
 	bool GetWorldObject(int32 Guid, FACEWorldObject& OutObject) const;
 
+	/** Borrow a session record for an immediate game-thread read. Invalidated by session or object-map changes. */
+	const FACEWorldObject* FindWorldObject(int32 Guid) const;
+
 	UFUNCTION(BlueprintPure, Category = "ACE")
 	TArray<FACEWorldObject> GetWorldObjects() const;
 

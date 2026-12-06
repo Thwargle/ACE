@@ -131,7 +131,7 @@ class ReleasePackagingTests(unittest.TestCase):
     def phone_fixture(self):
         self.fixture(version=142)
         self.args.android_version = self.args.windows_version
-        apk = put(self.root, 'Mobile/Packaged/Android_ASTC/ACUnreal-arm64.apk', b'phone APK fixture')
+        apk = put(self.root, 'Mobile/Packaged/Android_Multi/ACUnreal-arm64.apk', b'phone APK fixture')
         manifest = {'package': 'com.acecommunity.acunreal.mobile', 'versionCode': 142,
                     'version': self.args.android_version, 'bytes': apk.stat().st_size,
                     'sha256': build.sha(apk)}

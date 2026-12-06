@@ -87,6 +87,7 @@ class ACECLIENT_API UACEUIGameplayBinder : public UObject
 	friend struct FACEChatUIFixture;
 	friend class FACEPluginPublicAPITest;
 	friend class FACEEmoteTest;
+	friend class FACEWalkingStepTest;
 	friend class FACEUILayoutCommandsTest;
 	friend class FACEUIInteractionParityTest;
 	friend class FACEVendorTransactionsTest;

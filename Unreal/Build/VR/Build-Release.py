@@ -172,7 +172,7 @@ def build_release(root, args):
     linux = root / 'Unreal/Saved/LinuxArchive/Linux'
     version = args.quest_version
     android_meta = {}
-    android_apk = root / 'Mobile/Packaged/Android_ASTC/ACUnreal-arm64.apk'
+    android_apk = root / 'Mobile/Packaged/Android_Multi/ACUnreal-arm64.apk'
     if getattr(args, 'android_version', None):
         require(args.android_version == args.windows_version, 'Android must display the shared release version')
         android = json.loads((root / 'Mobile/Packaged/android-manifest.json').read_text(encoding='utf-8-sig'))

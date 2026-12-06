@@ -1586,6 +1586,11 @@ bool UACEClientSubsystem::GetWorldObject(int32 Guid, FACEWorldObject& OutObject)
 	return Session ? Session->GetWorldObject(Guid, OutObject) : false;
 }
 
+const FACEWorldObject* UACEClientSubsystem::FindWorldObject(int32 Guid) const
+{
+	return Session ? Session->GetWorldObjects().Find(Guid) : nullptr;
+}
+
 TArray<FACEWorldObject> UACEClientSubsystem::GetWorldObjects() const
 {
 	TArray<FACEWorldObject> Out;

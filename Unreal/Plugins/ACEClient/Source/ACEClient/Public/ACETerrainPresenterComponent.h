@@ -13,6 +13,7 @@ class UACEScriptComponent;
 class AACELandblockActor;
 class AACEEnvCellActor;
 class AACETerrainChunkActor;
+struct FACEDatAmbientSTBDesc;
 class UProceduralMeshComponent;
 
 /**
@@ -273,7 +274,7 @@ protected:
 	void ClearOutdoorPortalDepthApertures();
 	void EnsureAmbientScripts();
 	void TickAmbientSounds(float DeltaTime);
-	void RebuildAmbientSchedule(uint32 CellId);
+	void RebuildAmbientSchedule(uint32 CellId, const FACEDatAmbientSTBDesc& Stb);
 
 	UPROPERTY()
 	TObjectPtr<UACEClientSubsystem> Client;
@@ -295,7 +296,7 @@ protected:
 		double NextPlaySeconds = 0.0;
 	};
 	TArray<FAmbientSlot> AmbientSlots;
-	uint32 AmbientStbKey = 0;
+	int32 AmbientStbIndex = INDEX_NONE;
 	uint32 AmbientListenerCell = 0;
 	uint32 AmbientOutdoorCell = 0;
 	FVector AmbientSourcePosition = FVector::ZeroVector;

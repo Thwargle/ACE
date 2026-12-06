@@ -324,7 +324,7 @@ public:
 	 * Resolve outdoor AmbientSTBDesc for a land cell using terrain type + scenery bits
 	 * (same indices as CollectRegionScenery / retail CTerrainDesc::GetSTBDesc).
 	 */
-	bool TryResolveAmbientSTBForCell(uint32 CellId, const FACEDatAmbientSTBDesc*& OutStb);
+	bool TryResolveAmbientSTBForCell(uint32 CellId, const FACEDatAmbientSTBDesc*& OutStb, int32* OutIndex = nullptr);
 
 	/**
 	 * LandblockInfo (LB|0xFFFE) — buildings, CBldPortal StabLists. Results are cached by
@@ -387,6 +387,7 @@ public:
 	bool EvaluateIdleMotion(uint32 MotionTableId, float TimeSeconds, int32 NumParts, TArray<FTransform>& OutPartTransforms, float WorldScale, int32& OutAnimatedPartCount,
 		const float* PreviousTimeSeconds = nullptr, TArray<FACEDatAnimationHook>* OutCrossedHooks = nullptr) const;
 	bool GetMotionVelocity(uint32 MotionTableId, uint32 Command, uint32 Style, FVector& Out) const;
+	bool MotionCycleBlocksModifiers(uint32 MotionTableId, uint32 Command, uint32 Style) const;
 	bool GetMotionTurnRate(uint32 MotionTableId, uint32 Style, float& OutRadiansPerSecond) const;
 	bool EvaluateMotionTransition(uint32 MotionTableId, uint32 FromCommand, uint32 ToCommand, float TimeSeconds, int32 NumParts, TArray<FTransform>& OutPartTransforms, float WorldScale, int32& OutAnimatedPartCount, bool& bOutFinished,
 		const float* PreviousTimeSeconds = nullptr, TArray<FACEDatAnimationHook>* OutCrossedHooks = nullptr, uint32 PreferredStyle = 0) const;
@@ -720,6 +721,7 @@ private:
 	void RefreshResidentTerrainArtwork();
 	TSharedPtr<TAtomic<bool>, ESPMode::ThreadSafe> CancelArtworkBake;
 	void OnLandblockBuildComplete(uint32 LandblockId, float WorldScale, int32 Generation, bool bOk, TSharedPtr<FACEBuiltLandblockMesh> Mesh);
+	const FACEBuiltLandblockMesh* FindOrReadLandblockSamples(uint32 LandblockId, FACEBuiltLandblockMesh& Scratch);
 
 	void PumpSetupBuildQueue();
 	void OnSetupBuildComplete(uint32 SetupId, float WorldScale, uint64 CacheKey, int32 Generation, bool bOk, TSharedPtr<FACEBuiltSetupMesh> Mesh);

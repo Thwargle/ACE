@@ -1178,9 +1178,9 @@ bool AACEWorldEntityActor::ResolveFacingTarget(int32 TargetGuid, FVector& Locati
 	// TurnToObject falls back to the packet's absolute heading when GetObjectA
 	// has no physics body. Merely receiving an ObjectCreate is not sufficient.
 	if (!bAllowCachedPosition) return false;
-	FACEWorldObject Target;
-	if (!Client->GetWorldObject(TargetGuid, Target) || !Target.bHasPosition || !Target.Position.IsValid()) return false;
-	Location = Target.Position.ToUnrealLocation(WorldScale);
+	const FACEWorldObject* Target = Client->FindWorldObject(TargetGuid);
+	if (!Target || !Target->bHasPosition || !Target->Position.IsValid()) return false;
+	Location = Target->Position.ToUnrealLocation(WorldScale);
 	return true;
 }
 
@@ -1188,21 +1188,22 @@ bool AACEWorldEntityActor::ResolveMovementTarget(int32 TargetGuid, FVector& Loca
 {
 	if (!ResolveFacingTarget(TargetGuid, Location, false)) return false;
 	auto* GI = GetGameInstance();
-	FACEWorldObject Target;
-	if (GI && GI->GetSubsystem<UACEClientSubsystem>()->GetWorldObject(TargetGuid, Target))
+	const auto* Client = GI ? GI->GetSubsystem<UACEClientSubsystem>() : nullptr;
+	if (const FACEWorldObject* Target = Client ? Client->FindWorldObject(TargetGuid) : nullptr)
 	{
-		if (ApproachTargetSetup != uint32(Target.SetupId))
+		const uint32 TargetSetupId = uint32(Target->SetupId);
+		const float Scale = (Target->Scale > 0.f ? Target->Scale : 1.f) * WorldScale;
+		if (ApproachTargetSetup != TargetSetupId)
 		{
 			float Step, H, R; uint32 Anim;
-			if (auto* Dat = GI->GetSubsystem<UACEDatSubsystem>(); Dat && Dat->TryGetSetupPhysics(Target.SetupId, Step, H, R, Anim))
+			if (auto* Dat = GI->GetSubsystem<UACEDatSubsystem>(); Dat && Dat->TryGetSetupPhysics(TargetSetupId, Step, H, R, Anim))
 			{
-				ApproachTargetSetup = Target.SetupId;
+				ApproachTargetSetup = TargetSetupId;
 				ApproachTargetRadiusAc = R; ApproachTargetHeightAc = H;
 			}
 		}
-		if (ApproachTargetSetup == uint32(Target.SetupId))
+		if (ApproachTargetSetup == TargetSetupId)
 		{
-			const float Scale = (Target.Scale > 0.f ? Target.Scale : 1.f) * WorldScale;
 			Radius = ApproachTargetRadiusAc * Scale; Height = ApproachTargetHeightAc * Scale;
 		}
 	}

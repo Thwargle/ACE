@@ -5588,6 +5588,7 @@ bool UACEDatSubsystem::ApplySetupToProceduralMeshInternal(UProceduralMeshCompone
 		return false;
 	}
 
+	UProceduralMeshComponent::FScopedSectionUpdate SectionUpdate(*ProcMesh);
 	ProcMesh->ClearAllMeshSections();
 	if (!IsValid(ProcMesh))
 	{
@@ -5633,25 +5634,14 @@ bool UACEDatSubsystem::ApplySetupToProceduralMeshInternal(UProceduralMeshCompone
 				{
 					continue;
 				}
-				TArray<FVector> Verts;
-				TArray<FVector> Norms;
-				TransformSection(Sec, Bind, Verts, Norms);
-				TArray<int32> Tris = Sec.Triangles;
-
-				if (Tris.Num() < 3)
+				if (Sec.Triangles.Num() < 3)
 				{
 					continue;
 				}
-				ProcMesh->CreateMeshSection_LinearColor(
-					SectionIndex,
-					Verts,
-					Tris,
-					Norms,
-					Sec.UVs,
-					Sec.VertexColors,
-					TArray<FProcMeshTangent>(),
-					/*bCreateCollision*/ true);
-				ProcMesh->SetMeshSectionVisible(SectionIndex, false);
+				TArray<FVector> Verts;
+				Verts.Reserve(Sec.Vertices.Num());
+				for (const FVector& Vertex : Sec.Vertices) Verts.Add(Bind.TransformPosition(Vertex));
+				ProcMesh->CreateCollisionSection(SectionIndex, Verts, Sec.Triangles, Sec.UVs);
 				SectionMaterials.Add(nullptr);
 				++CollisionSections;
 				++PhysicsCollisionSections;
@@ -5678,8 +5668,6 @@ bool UACEDatSubsystem::ApplySetupToProceduralMeshInternal(UProceduralMeshCompone
 			TArray<FVector> Verts;
 			TArray<FVector> Norms;
 			TransformSection(Sec, Bind, Verts, Norms);
-			TArray<int32> DrawTris = Sec.Triangles;
-
 
 			// Preserve authored mesh dimensions. Emitter scale is a multiplier, not
 			// a target bounding-box size (normalizing cubes also shrank wand particles).
@@ -5764,22 +5752,14 @@ bool UACEDatSubsystem::ApplySetupToProceduralMeshInternal(UProceduralMeshCompone
 			{
 				return false;
 			}
-			TArray<FLinearColor> Colors = Sec.VertexColors;
-			if (Colors.Num() != Verts.Num())
-			{
-				Colors.SetNum(Verts.Num());
-				for (FLinearColor& C : Colors)
-				{
-					C = FLinearColor::White;
-				}
-			}
+			// The component supplies white when no matching vertex-color array is present.
 			ProcMesh->CreateMeshSection_LinearColor(
 				SectionIndex,
 				Verts,
-				DrawTris,
+				Sec.Triangles,
 				Norms,
 				Sec.UVs,
-				Colors,
+				Sec.VertexColors,
 				TArray<FProcMeshTangent>(),
 				/*bCreateCollision*/ false);
 			SectionMaterials.Add(Mat);
@@ -5802,6 +5782,7 @@ bool UACEDatSubsystem::ApplySetupToProceduralMeshInternal(UProceduralMeshCompone
 			ProcMesh->SetMaterial(i, Mat);
 		}
 	}
+	SectionUpdate.Finish();
 	if (bEnableCollision)
 	{
 		ProcMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
@@ -5877,9 +5858,9 @@ bool UACEDatSubsystem::ApplySetupParts(const TArray<UProceduralMeshComponent*>& 
 		{
 			continue;
 		}
+		UProceduralMeshComponent::FScopedSectionUpdate SectionUpdate(*Proc);
 		Proc->ClearAllMeshSections();
 		Proc->SetViewFacing(Part.DrawMode, Part.SortCenter);
-		Proc->ComponentTags.RemoveAll([](FName Tag) { return Tag.ToString().StartsWith(TEXT("ACEPhysicsSection_")); });
 		Proc->bUseComplexAsSimpleCollision = bEnableCollision;
 		Proc->bUseAsyncCooking = false;
 		int32 SectionIndex = 0;
@@ -5902,17 +5883,7 @@ bool UACEDatSubsystem::ApplySetupParts(const TArray<UProceduralMeshComponent*>& 
 				{
 					continue;
 				}
-				Proc->CreateMeshSection_LinearColor(
-					SectionIndex,
-					Sec.Vertices,
-					Sec.Triangles,
-					Sec.Normals,
-					Sec.UVs,
-					Sec.VertexColors,
-					TArray<FProcMeshTangent>(),
-					/*bCreateCollision*/ true);
-				Proc->SetMeshSectionVisible(SectionIndex, false);
-				Proc->ComponentTags.Add(FName(*FString::Printf(TEXT("ACEPhysicsSection_%d"), SectionIndex)));
+				Proc->CreateCollisionSection(SectionIndex, Sec.Vertices, Sec.Triangles, Sec.UVs);
 				SectionMaterials.Add(nullptr);
 				++SectionIndex;
 				continue;
@@ -5987,6 +5958,7 @@ bool UACEDatSubsystem::ApplySetupParts(const TArray<UProceduralMeshComponent*>& 
 				Proc->SetMaterial(i, SectionMaterials[i]);
 			}
 		}
+		SectionUpdate.Finish();
 		if (bEnableCollision && SectionIndex > 0)
 		{
 			Proc->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
@@ -6005,6 +5977,16 @@ bool UACEDatSubsystem::ApplySetupParts(const TArray<UProceduralMeshComponent*>& 
 		Proc->SetVisibility(SectionIndex > 0);
 	}
 	return PartCount > 0;
+}
+
+const FACEBuiltLandblockMesh* UACEDatSubsystem::FindOrReadLandblockSamples(uint32 LandblockId, FACEBuiltLandblockMesh& Scratch)
+{
+	if (const auto* Resident = FindLandblockMesh(LandblockId))
+	{
+		return Resident;
+	}
+	// Audio, placement and building grade queries need the DAT grid even before a render bake finishes.
+	return LandBuilder && LandBuilder->ReadLandblockSamples(LandblockId, Scratch) ? &Scratch : nullptr;
 }
 
 const FACEBuiltLandblockMesh* UACEDatSubsystem::GetOrBuildLandblockMesh(uint32 LandblockId, float WorldScale)
@@ -6633,7 +6615,8 @@ const UACEDatSubsystem::FBuildingInteriorMask& UACEDatSubsystem::GetOrBuildBuild
 	};
 
 	// Ensure heightfield exists before grade tests.
-	const FACEBuiltLandblockMesh* LandMesh = GetOrBuildLandblockMesh(Key, WorldScale);
+	FACEBuiltLandblockMesh Samples;
+	const FACEBuiltLandblockMesh* LandMesh = FindOrReadLandblockSamples(Key, Samples);
 	auto SampleTerrainZAt = [&](float UnrealX, float UnrealY, float& OutTerrainZ) -> bool
 	{
 		if (!LandMesh || !LandMesh->bHasHeights || WorldScale <= KINDA_SMALL_NUMBER)
@@ -7379,6 +7362,7 @@ bool UACEDatSubsystem::ApplyLandblockToProceduralMesh(UProceduralMeshComponent* 
 	// Reuse the cached sections and textures instead of synchronously rebaking
 	// them at ring changes. Texture mipmaps still reduce distant detail.
 
+	UProceduralMeshComponent::FScopedSectionUpdate SectionUpdate(*ProcMesh);
 	ProcMesh->ClearAllMeshSections();
 	// Large heightfield BodySetup off the game thread. Scenery/particle PMC cooks stay
 	// sync (UE 5.8 ThreadPool FAppTime ensures).
@@ -7504,6 +7488,7 @@ bool UACEDatSubsystem::ApplyLandblockToProceduralMesh(UProceduralMeshComponent* 
 	{
 		return false;
 	}
+	SectionUpdate.Finish();
 	ProcMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	ProcMesh->SetCollisionObjectType(ECC_WorldStatic);
 	ProcMesh->SetCollisionResponseToAllChannels(ECR_Block);
@@ -7549,6 +7534,7 @@ bool UACEDatSubsystem::ApplyLandblockChunkToProceduralMesh(UProceduralMeshCompon
 	const int32 Oy = (ChunkOriginLandblockId >> 16) & 0xFF;
 	const FVector ChunkOriginAc(Ox * FACELandblockMeshBuilder::LandblockSize, Oy * FACELandblockMeshBuilder::LandblockSize, 0.f);
 
+	UProceduralMeshComponent::FScopedSectionUpdate SectionUpdate(*ProcMesh);
 	ProcMesh->ClearAllMeshSections();
 	ProcMesh->bUseAsyncCooking = true;
 	ProcMesh->bUseComplexAsSimpleCollision = true;
@@ -7699,6 +7685,7 @@ bool UACEDatSubsystem::ApplyLandblockChunkToProceduralMesh(UProceduralMeshCompon
 		}
 	}
 
+	SectionUpdate.Finish();
 	ProcMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	ProcMesh->SetCollisionObjectType(ECC_WorldStatic);
 	ProcMesh->SetCollisionResponseToAllChannels(ECR_Block);
@@ -7960,9 +7947,10 @@ const FACEDatRegionSoundInfo* UACEDatSubsystem::GetRegionSoundInfo()
 	return RegionSoundInfo.bValid ? &RegionSoundInfo : nullptr;
 }
 
-bool UACEDatSubsystem::TryResolveAmbientSTBForCell(uint32 CellId, const FACEDatAmbientSTBDesc*& OutStb)
+bool UACEDatSubsystem::TryResolveAmbientSTBForCell(uint32 CellId, const FACEDatAmbientSTBDesc*& OutStb, int32* OutIndex)
 {
 	OutStb = nullptr;
+	if (OutIndex) *OutIndex = INDEX_NONE;
 	// Cell 0 = pre-enter-world. Indoor EnvCells have no terrain scene type.
 	if ((CellId & 0xFFFFu) < 1 || (CellId & 0xFFFFu) > 64)
 	{
@@ -7988,12 +7976,9 @@ bool UACEDatSubsystem::TryResolveAmbientSTBForCell(uint32 CellId, const FACEDatA
 	}
 
 	const uint32 LB = CellId & 0xFFFF0000u;
-	const FACEBuiltLandblockMesh* Mesh = FindLandblockMesh(LB);
-	if (!Mesh || !Mesh->bHasTerrain)
-	{
-		Mesh = GetOrBuildLandblockMesh(LB, 100.f);
-	}
-	if (!Mesh || !Mesh->bHasTerrain)
+	FACEBuiltLandblockMesh Samples;
+	const FACEBuiltLandblockMesh* Mesh = FindOrReadLandblockSamples(LB, Samples);
+	if (!Mesh)
 	{
 		return false;
 	}
@@ -8032,6 +8017,7 @@ bool UACEDatSubsystem::TryResolveAmbientSTBForCell(uint32 CellId, const FACEDatA
 		return false;
 	}
 	OutStb = &SoundInfo->STBDescs[StbIndex];
+	if (OutIndex) *OutIndex = static_cast<int32>(StbIndex);
 	return OutStb->SoundTableId != 0 && OutStb->Sounds.Num() > 0;
 }
 
@@ -8066,18 +8052,10 @@ bool UACEDatSubsystem::CollectRegionScenery(uint32 LandblockId, float WorldScale
 		}
 	}
 
-	// Prefer cache; if QueueScenery races ahead of Apply's cache install, sync-build once.
-	const FACEBuiltLandblockMesh* Mesh = FindLandblockMesh(LandblockId);
-	if (!Mesh || !Mesh->bHasTerrain || !Mesh->bHasHeights)
+	FACEBuiltLandblockMesh Samples;
+	const FACEBuiltLandblockMesh* Mesh = FindOrReadLandblockSamples(LandblockId, Samples);
+	if (!Mesh)
 	{
-		Mesh = GetOrBuildLandblockMesh(LandblockId, WorldScale);
-	}
-	if (!Mesh || !Mesh->bHasTerrain || !Mesh->bHasHeights)
-	{
-		// Drop any heights-only stale entry so RequestLandblockMesh actually rebuilds.
-		++LandblockMeshRevision;
-		LandblockCache.Remove(LandblockId & 0xFFFF0000u);
-		RequestLandblockMesh(LandblockId, WorldScale);
 		return false;
 	}
 
@@ -9000,6 +8978,12 @@ bool UACEDatSubsystem::EvaluateIdleMotion(uint32 MotionTableId, float TimeSecond
 	}
 	return MotionPlayer->EvaluateIdle(TimeSeconds, NumParts, OutPartTransforms, WorldScale, OutAnimatedPartCount,
 		PreviousTimeSeconds, OutCrossedHooks);
+}
+
+bool UACEDatSubsystem::MotionCycleBlocksModifiers(uint32 Table, uint32 Command, uint32 Style) const
+{
+	return bPortalLoaded && MotionPlayer && MotionPlayer->SetMotionTable(Table)
+		&& MotionPlayer->CycleBlocksModifiers(Command, Style);
 }
 
 bool UACEDatSubsystem::GetMotionVelocity(uint32 Table, uint32 Command, uint32 Style, FVector& Out) const

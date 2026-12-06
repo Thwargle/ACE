@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="ace_start_opengl">Start with OpenGL</string>
+</resources>

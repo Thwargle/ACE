@@ -1826,6 +1826,15 @@ void UACEScriptComponent::EnsureDissolveTranslucentMaterials(int32 PartIndex)
 	}
 }
 
+void UACEScriptComponent::RemapDissolveMaterials(const TMap<UMaterialInterface*, UMaterialInterface*>& Replacements)
+{
+	for (auto& Backup : DissolveMaterialBackup)
+		for (auto*& Material : Backup.Materials)
+			if (auto* Replacement = Replacements.Find(Material)) Material = *Replacement;
+	for (auto& Material : DissolveMaterialsRetained)
+		if (auto* Replacement = Replacements.Find(Material.Get())) Material = *Replacement;
+}
+
 void UACEScriptComponent::RestoreDissolveMaterials(int32 PartIndex)
 {
 	USceneComponent* SelectedPart = nullptr;

@@ -226,7 +226,11 @@ to travel there.
 Open **UCM Log** from the bar, Micro, the Log tab or `/acueucm log`. The latest
 1,000 local events include the active route and waypoint when relevant.
 **Problems only** filters warnings and errors, and **Copy log** copies the
-visible history. The bounded log persists in `Saved/ClientPlugins/ucm-log.json`.
+visible history. By default, UCM saves history in `Saved/ClientPlugins/ucm-log.json`.
+Turn on **Reduce logging** to pause automatic log saves and keep only new warnings
+and errors in memory. **Clear history** clears the current UCM history and its saved
+copy when writable. **Clean log files** removes archived client logs. It also removes
+UCM temporary log files older than 24 hours and reports the space recovered.
 
 ## Install a Lua plugin
 

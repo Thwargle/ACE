@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "ACEClientSubsystem.h"
+#include "ACECharacterCreation.h"
 #include "ACEDatSubsystem.h"
 #include "ACEPlayerController.h"
 #include "ACESession.h"
@@ -92,6 +93,29 @@ public:
   // The login path intentionally defers cell DAT indexing. This offline setup
   // phase is outside the timed sample and needs both databases immediately.
   if(!Dat->LoadDatDirectory(Dat->GetDatDirectory()))return;
+  TArray<FACEObjDesc> Outfits;
+  if (Scene == TEXT("outdoor") && FParse::Param(FCommandLine::Get(), TEXT("ACEPerfOutdoorEquipment")))
+  {
+   FACECharacterCreation Clothing;
+   FString Error;
+   if (!Dat->GetPortalDat() || !Clothing.Load(*Dat->GetPortalDat(), Error))
+   { UE_LOG(LogTemp,Error,TEXT("Yaraq equipment fixture cannot load clothing: %s"),*Error); return; }
+   TArray<uint32> Colors;
+   FACEObjDesc Probe;
+   Clothing.ApplyClothing(0x10000188,0x02000001,0,0,Probe,&Colors);
+   if (Colors.IsEmpty()) { UE_LOG(LogTemp,Error,TEXT("Celdon dye choices missing")); return; }
+   for (int32 I=0; I<32; ++I)
+   {
+    auto& Outfit=Outfits.AddDefaulted_GetRef();
+    Outfit.PaletteBaseId=0x0400007E;
+    const uint32 Setup=(I%2) ? 0x0200004E : 0x02000001;
+    for (uint32 Table : {0x10000188u,0x10000187u,0x10000184u,0x10000183u})
+     if (!Clothing.ApplyClothing(Table,Setup,Colors[I%Colors.Num()],(I+.5)/32.,Outfit))
+     { UE_LOG(LogTemp,Error,TEXT("Celdon table %08X failed for setup %08X"),Table,Setup); return; }
+    if (I%4>=2 && !Clothing.ApplyClothing(0x100007E2,Setup,61,1.,Outfit))
+    { UE_LOG(LogTemp,Error,TEXT("Yaraq over-robe failed for setup %08X"),Setup); return; }
+   }
+  }
   auto Run=MakeShared<FACEPerformanceScene>();Run->World=World;Run->Scene=Scene;
   Run->bCompareTreeArt = Scene == TEXT("outdoor") && FParse::Param(FCommandLine::Get(), TEXT("ACEPerfCompareTrees"));
   Run->bOriginalTrees = (ACELegionsSky::ActiveEnvironment()->Enabled & ACELegionsSky::Trees) != 0;
@@ -226,6 +250,12 @@ public:
   for(int32 I=0;I<Count;++I)
   {
    FACEWorldObject NPC=Self;NPC.Guid+=I+1;NPC.bIsSelf=false;NPC.bIsPlayer=false;
+   if (Outfits.IsValidIndex(I))
+   {
+    NPC.bIsPlayer=true;
+    NPC.SetupId=(I%2) ? 0x0200004E : 0x02000001;
+    NPC.Appearance=Outfits[I];
+   }
    NPC.Position.Location+=FVector(3+(I%8)*1.4,(I/8-1.5)*1.4,0);
    if(bCaulTower)
    {
@@ -268,6 +298,13 @@ public:
     NPC.Position.NormalizeOutdoorLandblock();
    }
    Session->WorldObjects.Add(NPC.Guid,NPC);Client->OnObjectCreated.Broadcast(NPC);
+   if (Outfits.IsValidIndex(I) && I%2==0)
+   {
+    FACEWorldObject Staff; Staff.Guid=0x71010000+I; Staff.Name=TEXT("Acid Staff");
+    Staff.SetupId=0x020003CE; Staff.ItemType=ACEItemType::Caster;
+    Staff.ParentGuid=Staff.WielderId=NPC.Guid; Staff.ParentLocation=1; Staff.PlacementId=1;
+    Session->WorldObjects.Add(Staff.Guid,Staff); Client->OnObjectCreated.Broadcast(Staff);
+   }
    if(Scene==TEXT("frozen-tuskers"))Run->SnowCreatures.Add(NPC);
   }
   if(!CaulPolicy.IsEmpty())
@@ -896,7 +933,7 @@ private:
  }
 };
 static FAutoConsoleCommandWithWorldAndArgs GACEPerfScene(TEXT("ace.PerfScene"),
- TEXT("Disconnected development benchmark: outdoor, sawato-grove (authored trees), indoor, glenden (dungeon camera sweep), facility (Hub stairs/room replay), effects, caul, caul-tower (stationary at 0909000B; -ACEPerfCaulCrowd adds 80 creatures and 32 corpses; -ACEPerfCaulUCM=baseline or optimized includes the crowd and stationary UCM workload), swarm, wasps (idle/cast/stop/death), frozen or frozen-tuskers (spawn/death/corpse cycles). Writes Saved/Performance after 75 seconds (wasps: 105). -ACEPerfOutdoorCrowd=0..32 controls the Yaraq crowd; -ACEPerfCompareTrees measures both tree sets and the original again in the same town; -ACEPerfProfileGPU captures the warmed render passes. -ACEPerfCleanView hides HUD; -ACEPerfResolution=WxH overrides 1920x1080. Wasps: -ACEPerfPlayerMotion exercises keyboard movement/jumps, -ACEPerfWaspCount=32 (1-128), -ACEPerfVolleyInterval=3 (.5-3 seconds), -ACEPerfVolleyWasps limits each staggered volley, -ACEPerfCastingSeconds runs sustained casts instead of phases. -ACEPerfCombatChat floods combat messages; -ACEPerfConfigPanel opens Options."),
+ TEXT("Disconnected development benchmark: outdoor, sawato-grove (authored trees), indoor, glenden (dungeon camera sweep), facility (Hub stairs/room replay), effects, caul, caul-tower (stationary at 0909000B; -ACEPerfCaulCrowd adds 80 creatures and 32 corpses; -ACEPerfCaulUCM=baseline or optimized includes the crowd and stationary UCM workload), swarm, wasps (idle/cast/stop/death), frozen or frozen-tuskers (spawn/death/corpse cycles). Writes Saved/Performance after 75 seconds (wasps: 105). -ACEPerfOutdoorCrowd=0..32 controls the Yaraq crowd; -ACEPerfOutdoorEquipment adds dyed Celdon, over-robes and held staves; -ACEPerfCompareTrees measures both tree sets and the original again in the same town; -ACEPerfProfileGPU captures the warmed render passes. -ACEPerfCleanView hides HUD; -ACEPerfResolution=WxH overrides 1920x1080. Wasps: -ACEPerfPlayerMotion exercises keyboard movement/jumps, -ACEPerfWaspCount=32 (1-128), -ACEPerfVolleyInterval=3 (.5-3 seconds), -ACEPerfVolleyWasps limits each staggered volley, -ACEPerfCastingSeconds runs sustained casts instead of phases. -ACEPerfCombatChat floods combat messages; -ACEPerfConfigPanel opens Options."),
  FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FACEPerformanceScene::Start));
 #endif
 

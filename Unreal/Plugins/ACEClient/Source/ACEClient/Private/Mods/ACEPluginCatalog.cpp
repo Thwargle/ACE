@@ -1,4 +1,5 @@
 #include "Mods/ACEPluginCatalog.h"
+#include "Mods/ACEPluginFiles.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "ACEUpdateSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -10,9 +11,7 @@
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "Serialization/JsonSerializer.h"
-#if PLATFORM_WINDOWS
-#include "Windows/WindowsHWrapper.h"
-#elif PLATFORM_ANDROID
+#if PLATFORM_ANDROID
 #include <sys/stat.h>
 #endif
 #define UI UI_ST
@@ -87,24 +86,6 @@ int32 FileLimit(const FString& Path,const FString& OfficialId)
     if(Dir.Equals(TEXT("images"),ESearchCase::CaseSensitive) && Name.EndsWith(TEXT(".png")))return 2*1024*1024;
     if(Dir.Equals(TEXT("sounds"),ESearchCase::CaseSensitive) && Name.EndsWith(TEXT(".wav")))return 1024*1024;
     return 0;
-}
-bool PublishReceipt(const FString& Dir,const FString& Revision,const FString& Digest)
-{
-    const FString Target=Dir/TEXT("active.txt"), Temp=Dir/(Revision+TEXT(".tmp"));
-    ON_SCOPE_EXIT{IFileManager::Get().Delete(*Temp);};
-    if(!FFileHelper::SaveStringToFile(Revision+TEXT(" ")+Digest,*Temp,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))return false;
-#if PLATFORM_WINDOWS
-    auto Physical=[](const FString& Path)
-    {
-        FString Full=FPaths::ConvertRelativePathToFull(Path);
-        FPaths::MakePlatformFilename(Full);
-        if(Full.StartsWith(TEXT("\\\\?\\")))return Full;
-        return Full.StartsWith(TEXT("\\\\"))?TEXT("\\\\?\\UNC\\")+Full.Mid(2):TEXT("\\\\?\\")+Full;
-    };
-    return !!::MoveFileExW(*Physical(Temp),*Physical(Target),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
-#else
-    return FPlatformFileManager::Get().GetPlatformPhysical().MoveFile(*Target,*Temp);
-#endif
 }
 }
 
@@ -287,7 +268,7 @@ bool Install(UACEPluginSubsystem& Host,const FEntry& E,const TArray<uint8>& Pack
         if(!FS.MakeDirectory(*FPaths::GetPath(Path),true)||!FFileHelper::SaveArrayToFile(Pair.Value,*Path))return false;
     }
     if(IsOfficial(E)&&!FFileHelper::SaveStringToFile(E.Tag,*(Stage/TEXT("official.txt"))))return false;
-    if(!PublishReceipt(Dir,Revision,E.Digest))return false;
+    if(!ACEPluginFiles::SaveUtf8(Dir/TEXT("active.txt"), Revision+TEXT(" ")+E.Digest, /*bWriteThrough=*/true))return false;
     Published=true; Host.Discover();
     // A stale grant from a former manual installation must not enable a new publisher.
     if(Old.IsEmpty()&&!(RestoreLegacy&&IsOfficial(E)))Host.SetEnabled(E.Id,false);

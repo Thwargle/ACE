@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Serial,
     [Parameter(Mandatory)][string]$DatDirectory,
-    [string]$Apk = (Join-Path $PSScriptRoot 'Packaged/Android_ASTC/ACUnreal-arm64.apk'),
+    [string]$Apk = (Join-Path $PSScriptRoot 'Packaged/Android_Multi/ACUnreal-arm64.apk'),
     [string]$AdbPath = (Join-Path $PSScriptRoot '../Quest/AndroidSDK/platform-tools/adb.exe'),
     [string]$AaptPath = (Join-Path $PSScriptRoot '../Quest/AndroidSDK/build-tools/35.0.1/aapt.exe')
 )
@@ -40,4 +40,16 @@ New-Item -ItemType Directory -Force -Path $diagnostics | Out-Null
 # and uses $package above; it never touches the Quest application.
 . (Join-Path $PSScriptRoot '../Quest/Sharing/Quest-DataTransfer.ps1')
 Install-QuestData -DatDirectory $DatDirectory -DiagnosticDirectory $diagnostics
-Invoke-Adb -Arguments ($deviceArgs + @('shell','monkey','-p',$package,'-c','android.intent.category.LAUNCHER','1')) | Out-Host
+$launch = & $AdbPath @deviceArgs shell am start -W -n "$package/com.epicgames.unreal.GameActivity" 2>&1
+$launchExitCode = $LASTEXITCODE
+$launch | Out-Host
+if ($launchExitCode -eq 0 -and ($launch -join "`n") -match '(?m)^Status: ok\s*$') {
+    for ($second = 0; $second -lt 15; $second++) {
+        Start-Sleep -Seconds 1
+        $appProcess = & $AdbPath @deviceArgs shell pidof $package
+        if ($LASTEXITCODE -ne 0 -or !$appProcess) { break }
+    }
+    if ($second -eq 15) { Write-Host 'The game process stayed open for 15 seconds.'; return }
+}
+$report = & (Join-Path $PSScriptRoot 'Diagnose-Android.ps1') -Serial $Serial -AdbPath $AdbPath -OutputDirectory $diagnostics
+throw "The app failed to start or closed during startup. Phone diagnostic report: $report"
