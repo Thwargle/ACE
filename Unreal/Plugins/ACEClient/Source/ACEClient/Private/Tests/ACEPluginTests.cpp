@@ -125,6 +125,16 @@ bool FACEPluginVMTest::RunTest(const FString&)
     TestFalse(TEXT("Host inputs also retain a hard limit"),InputAllocation.Step(Oversized,Empty,Intent,Error));
     TestTrue(TEXT("Input memory failures identify the input phase"),Error.Contains(TEXT("during snapshot input")));
     TestTrue(TEXT("Failed input leaves no stack references behind"),InputAllocation.Step(Empty,Empty,Intent,Error));
+    {
+        const FString Body=TEXT("return function() end");
+        const FString AtLimit=Body+FString::ChrN(FACEPluginVM::SourceLimit-Body.Len(),TEXT(' '));
+        FACEPluginVM Fits,TooLarge;
+        TestTrue(TEXT("Source at the size limit loads"),Fits.Load(AtLimit,Error));
+        TestFalse(TEXT("Source over the size limit is rejected"),TooLarge.Load(AtLimit+TEXT(" "),Error));
+        FACEPluginVM Multibyte;
+        const FString Wide=Body+TEXT("--")+FString::ChrN(FACEPluginVM::SourceLimit/2,TCHAR(0x00E9));
+        TestFalse(TEXT("Limit counts UTF-8 bytes, not characters"),Multibyte.Load(Wide,Error));
+    }
     FACEPluginVM Broken;
     TestFalse(TEXT("Syntax error isolated"),Broken.Load(TEXT("not valid lua"),Error));
     FACEPluginVM BadNumber;
