@@ -3091,7 +3091,7 @@ void UACEScriptComponent::TickParticleLights(bool bPresentationOnly)
 {
 	auto* Lights = GetWorld() ? GetWorld()->GetSubsystem<UACEEffectLightSubsystem>() : nullptr;
 	if (!Lights) return;
-	if (!bAllowInferredParticleLights || bEnvironmentWeather || bCosmeticParticlesHidden)
+	if (ACERuntimeOptions::ClassicRendering() || !bAllowInferredParticleLights || bEnvironmentWeather || bCosmeticParticlesHidden)
 	{
 		Lights->RemoveParticles(this);
 		return;

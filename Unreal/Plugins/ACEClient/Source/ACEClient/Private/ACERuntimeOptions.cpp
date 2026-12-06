@@ -100,13 +100,13 @@ void Apply()
   C->Set(bClassicRendering ? ClassicDynamicLightLimit : FMath::RoundToInt(Get(TEXT("EffectLightLimit"))),ECVF_SetByGameSetting);
  const bool bUniform=!bClassicRendering && Get(TEXT("UniformDungeonLighting"))>.5f;
  const bool bUniformChanged=bUniform!=bUniformDungeonLighting;
- if(bUniformChanged)
+ if(bUniformChanged || WasClassic != bClassicRendering)
  {
   bUniformDungeonLighting=bUniform;
   for(TObjectIterator<UACEDatSubsystem> It;It;++It)
    if(IsValid(*It) && !It->IsTemplate()) It->RefreshDungeonLighting();
  }
- if(AppliedDynamicLightingQuality!=LightingQuality || bUniformChanged)
+ if(AppliedDynamicLightingQuality!=LightingQuality || bUniformChanged || WasClassic!=bClassicRendering)
  {
   AppliedDynamicLightingQuality=LightingQuality;
   // Loaded rooms do not tick. Refresh only on preference changes; newly
@@ -120,7 +120,7 @@ void Apply()
  if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Display.ClassicRendering"))) C->Set(int32(bClassicRendering),ECVF_SetByGameSetting);
  if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Display.Brightness"))) C->Set(bClassicRendering ? 1.f : Get(TEXT("ScreenBrightness")),ECVF_SetByGameSetting);
  if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("ace.Display.Contrast"))) C->Set(bClassicRendering ? 1.f : Get(TEXT("Contrast")),ECVF_SetByGameSetting);
- if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("r.MaxAnisotropy"))) C->Set(bClassicRendering ? 1 : FMath::RoundToInt(Get(TEXT("Anisotropy"))),ECVF_SetByGameSetting);
+ if (auto* C=IConsoleManager::Get().FindConsoleVariable(TEXT("r.MaxAnisotropy"))) C->Set(bClassicRendering ? 16 : FMath::RoundToInt(Get(TEXT("Anisotropy"))),ECVF_SetByGameSetting);
  if (GConfig) GConfig->Flush(false,GGameUserSettingsIni);
 }
 float SoundGain(bool bAmbient)

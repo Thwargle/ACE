@@ -306,6 +306,8 @@ public:
 
 	/** Night/day land emissive. SceneryScale (-1 = derive) keeps interiors readable at night. */
 	void SetWorldEmissiveScale(float LandScale, float SceneryScale = -1.f, const FLinearColor& AmbientTint = FLinearColor::White);
+	void SetClassicSunlight(const FVector& Sun, const FLinearColor& SunColor,
+		const FLinearColor& LandAmbient, const FLinearColor& ObjectAmbient);
 	float GetWorldEmissiveScale() const { return WorldEmissiveScale; } // personal: far-terrain
 	float GetWorldFogEndCm() const { return WorldFogEndCm; } // personal: far-scenery
 	void RegisterLandSky(UMaterialInstanceDynamic* Material);
@@ -534,6 +536,12 @@ public:
 	UMaterialInterface* GetOrCreateEnvCellMaterial(uint32 SurfaceId, bool bWrapTexture = false, bool bEnclosed = false);
 	void SetInteriorAmbient(const FLinearColor& Color);
 	void RefreshDungeonLighting();
+	// Render::SetDegradeLevelInternal at neutral detail, plus a terminating row.
+	static constexpr int32 ClassicStaticLightLimit = 40;
+	static constexpr int32 ClassicLightRows = ClassicStaticLightLimit + 7 + 1;
+	bool HasClassicObjectLightTexture() const { return ClassicObjectLights != nullptr; }
+	void UpdateClassicObjectLights(TConstArrayView<FVector4f> Records);
+	void ApplyRoomDetail(UMaterialInstanceDynamic* Material);
 	void SetInteriorUsesOutdoorAmbient(bool bUseOutdoor);
 	/**
 	 * Particle GfxObj materials — never opaque solid swatches (those look like emitter squares).
@@ -1034,6 +1042,14 @@ private:
 	TMap<uint32, TObjectPtr<UMaterialInstanceDynamic>> OutdoorLitMaterialCache;
 	UPROPERTY(Transient)
 	TMap<uint32, TObjectPtr<UMaterialInstanceDynamic>> EnvCellMaterialCache;
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> RoomDetailTexture;
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> ClassicObjectLights;
+	TArray<FVector4f> LastClassicLightRecords;
+	void SetClassicObjectLighting(UMaterialInstanceDynamic* Material, bool bEnclosed);
+	float RoomDetailTiling = 0.f;
+	bool bTriedRoomDetail = false;
 	FLinearColor InteriorAmbient = FLinearColor::White;
 	FLinearColor OutdoorInteriorAmbient = FLinearColor(0.15f, 0.15f, 0.15f);
 	bool bInteriorUsesOutdoorAmbient = true;

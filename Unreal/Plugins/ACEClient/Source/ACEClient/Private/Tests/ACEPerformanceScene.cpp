@@ -21,6 +21,7 @@
 #include "UI/ACEUIGameplayBinder.h"
 #include "GameFramework/PlayerInput.h"
 #include "Camera/CameraActor.h"
+#include "ACECameraRetail.h"
 #include "Camera/CameraComponent.h"
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
@@ -122,6 +123,12 @@ public:
   Run->bControlResolution=FParse::Value(FCommandLine::Get(),TEXT("ACEPerfResolution="),Run->PerfResolution)
    || FParse::Param(FCommandLine::Get(),TEXT("ACEPerfCleanView"));
   FACEPosition Spawn;Spawn.CellId=0x7D640001;Spawn.Location=FVector(100,100,0);
+  const bool bYaraqBind = Scene == TEXT("outdoor") && FParse::Param(FCommandLine::Get(),TEXT("ACEPerfYaraqBind"));
+  if (bYaraqBind)
+  {
+   Spawn.CellId=0x7D64000C; Spawn.Location=FVector(31.632507,89.995195,12.006);
+   Spawn.RotationW=.988919f; Spawn.RotationXYZ=FVector(0,0,-.148453);
+  }
   // Look through the authored grove from the Sawato outdoor artwork survey.
   if (bSawatoGrove)
   {
@@ -217,12 +224,25 @@ public:
   FACEWorldObject Self;Self.Guid=Session->PlayerGuid;Self.Name=TEXT("Offline performance fixture");
   Self.SetupId=0x02000001;Self.MotionTableId=0x09000001;Self.ItemType=ACEItemType::Creature;
   Self.bIsPlayer=true;Self.bIsSelf=true;Self.bHasPosition=true;Self.Position=Spawn;
+  if (bYaraqBind && Outfits.IsValidIndex(2)) Self.Appearance=Outfits[2];
   Session->WorldObjects.Add(Self.Guid,Self);
-  Session->ApplyServerTime(39755.0*7620.0-3600.0+3810.0,FPlatformTime::Seconds(),TEXT("offline performance fixture"));
+  // The Yaraq reference was taken at 15:37 EST on 2026-12-06. Use ACE's
+  // standard server epoch for its forecast as well as its time-of-day keys.
+  const int32 SkyDay = bYaraqBind ? 40775 : 39755;
+  float DayFraction = bYaraqBind ? .724f : .5f;
+  FParse::Value(FCommandLine::Get(), TEXT("ACEPerfDayFraction="), DayFraction);
+  Session->ApplyServerTime(SkyDay*7620.0-3600.0 + 7620.0*FMath::Clamp(DayFraction,0.f,1.f),FPlatformTime::Seconds(),TEXT("offline performance fixture"));
   Session->SetState(EACESessionState::InWorld);
   ACEPlaySessionRedirect::GPendingWcTravelMapAfterLogin.Empty();
   PC->bUseEnterWorldLoadScreen=false;
   Client->OnEnteredWorld.Broadcast(Self.Guid,Spawn);
+  if (bYaraqBind && !Outfits.IsEmpty())
+  {
+   FACEWorldObject Staff; Staff.Guid=0x7101FFFE; Staff.Name=TEXT("Acid Staff");
+   Staff.SetupId=0x020003CE; Staff.ItemType=ACEItemType::Caster;
+   Staff.ParentGuid=Staff.WielderId=Self.Guid; Staff.ParentLocation=1; Staff.PlacementId=1;
+   Session->WorldObjects.Add(Staff.Guid,Staff); Client->OnObjectCreated.Broadcast(Staff);
+  }
   // A static camera benchmark has no walking input. Keep the reported cell
   // while the asynchronous dungeon loads instead of predicting a fall in it.
   if(Scene==TEXT("wasps") || Scene==TEXT("glenden") || Scene==TEXT("facility"))PC->bSyncPossessedPawn=false;
@@ -385,11 +405,17 @@ public:
    Eye = Center + FVector(0, 0, 1900);
    LookAt = Center + FACEPosition::AceVectorToUnreal(FVector(42, -4, 31 - Spawn.Location.Z), 100);
   }
+  if (bYaraqBind)
+  {
+   const FVector Facing = Spawn.GetAceForwardVector();
+   Eye = Center - Facing*205 + FVector(0,0,191);
+   LookAt = Eye + Facing*1000 - FVector(0,0,296);
+  }
   Run->Camera->SetActorLocation(Eye);
   Run->CameraOrigin=Eye;
   Run->Camera->SetActorRotation(Interior ? Forward.Rotation()
    : (LookAt-Eye).Rotation());
-  Run->Camera->GetCameraComponent()->SetFieldOfView(90);
+  Run->Camera->GetCameraComponent()->SetFieldOfView(bYaraqBind ? ACECameraRetail::HorizontalFovDegrees(16.f/9.f) : 90.f);
   Run->Camera->GetCameraComponent()->bConstrainAspectRatio=false;
   PC->SetViewTarget(Run->Camera.Get());
   Run->StartTime=FPlatformTime::Seconds();

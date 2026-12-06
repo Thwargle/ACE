@@ -1087,8 +1087,11 @@ void AACESkyDomeActor::UpdateSky(float DayFraction, float DeltaSeconds, bool bUs
 	int32 IdxB = INDEX_NONE;
 	float Alpha = 0.f;
 	const bool bHaveTod = BracketTimeOfDay(Keys, DayFraction, IdxA, IdxB, Alpha);
-	if (HorizonMesh && HorizonMesh->IsVisible() != (bHaveTod && bDriveWorldFog))
-		HorizonMesh->SetVisibility(bHaveTod && bDriveWorldFog);
+	// GameSky::Draw renders the DAT sky objects over the clear color. The
+	// feathered fog rim belongs to the extended landscape presentation.
+	const bool ShowHorizon = bHaveTod && bDriveWorldFog && !ACERuntimeOptions::ClassicRendering();
+	if (HorizonMesh && HorizonMesh->IsVisible() != ShowHorizon)
+		HorizonMesh->SetVisibility(ShowHorizon);
 
 	// Fog broadcasts touch all loaded material caches. Time-of-day changes are
 	// slow; keep that work at 10 Hz without throttling head tracking, sky motion,
@@ -1391,7 +1394,8 @@ void AACESkyDomeActor::UpdateFog(const FACEDatSkyTimeOfDay& A, const FACEDatSkyT
 	if (!Classic && FogClampLandblocks > 0.f) End = FMath::Min(End,FogClampLandblocks * 192.f);
 	const float MaxCm = FMath::Max(1.f,End * WorldScale);
 	const float MinCm = PersonalFog::FogStartCm(FMath::Clamp(MinFog * WorldScale,0.f,MaxCm - 1.f), MaxCm, FarRadius, ActiveGroup.DayName, Shell, WorldScale); // personal: fog-distance
-	if (Dat)
+	// LScape keeps the last device fog properties when SkyDesc has no fog on either key.
+	if (Dat && (!Classic || (A.WorldFog && B.WorldFog)))
 	{
 		Dat->SetWorldDistanceFog(MinCm, MaxCm, FogColor, PersonalFog::FogAmount(FarRadius)); // personal: fog-distance
 	}
@@ -1532,6 +1536,8 @@ void AACESkyDomeActor::UpdateWorldLighting(const FACEDatSkyTimeOfDay& A, const F
 			Cp * FMath::Cos(HeadingRad),
 			FMath::Sin(PitchRad));
 		const FVector UnrealTowardSun = FACEPosition::AceVectorToUnreal(AcTowardSun, 1.f).GetSafeNormal();
+		if (Classic && Dat)
+			Dat->SetClassicSunlight(UnrealTowardSun * DirBright, DirColor, RetailAmbient * LandEmis, RetailAmbient * ObjectAmbient);
 		FVector LightDir = (-UnrealTowardSun).GetSafeNormal();
 		// Night DAT pitch can put the moon under the horizon so upward land faces get N·L≤0
 		// and read as fully shadowed. Keep moonlight steep enough for CSM (~25°) — 9°

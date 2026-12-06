@@ -16,7 +16,7 @@ namespace
     int32 FirstMip(int32 Count)
     {
         const int32 Detail=Scalability::GetQualityLevels().TextureQuality;
-        const int32 Bias=ACERuntimeOptions::ClassicRendering() ? 1 : Detail<=0 ? 2 : Detail==1 ? 1 : 0;
+        const int32 Bias=ACERuntimeOptions::ClassicRendering() ? 0 : Detail<=0 ? 2 : Detail==1 ? 1 : 0;
         return FMath::Clamp(FMath::Max(Bias,Count-FMath::Min(GMaxTextureMipCount,
             int32(FStreamableRenderResourceState::MAX_LOD_COUNT))),0,FMath::Max(0,Count-1));
     }
@@ -26,7 +26,7 @@ void UACEWorldTextureMipProvider::BeginMipChain(UTexture2D& Texture, TextureFilt
 {
     Mips.Reset();
     PreferredFilter = Filter;
-    Texture.Filter = ACERuntimeOptions::ClassicRendering() ? TF_Bilinear : PreferredFilter;
+    Texture.Filter = PreferredFilter;
 }
 
 void UACEWorldTextureMipProvider::ApplyQuality(UTexture2D& Texture)
@@ -37,7 +37,7 @@ void UACEWorldTextureMipProvider::ApplyQuality(UTexture2D& Texture)
         bUsingClassicSource = Classic;
         return; // Rebuilding the mip chain also installs the filter and requested first mip.
     }
-    const TextureFilter Filter = Classic ? TF_Bilinear : PreferredFilter;
+    const TextureFilter Filter = PreferredFilter;
     if (Texture.Filter != Filter || UploadedFirstMip != FirstMip(Texture.GetNumMips()))
     {
         Texture.Filter = Filter;

@@ -326,6 +326,12 @@ void AACEEnvCellActor::SetSunCastShadow(bool bCast)
 
 void AACEEnvCellActor::RefreshLightingOptions()
 {
+	// Doorway materials carry per-room aperture parameters copied from the shared surface.
+	if (!DoorwayLights.IsEmpty() && GetGameInstance())
+		if (auto* Dat = GetGameInstance()->GetSubsystem<UACEDatSubsystem>())
+			for (int32 I = 0; I < CellMesh->GetNumMaterials(); ++I)
+				if (auto* Mid = Cast<UMaterialInstanceDynamic>(CellMesh->GetMaterial(I)); Mid && Mid->GetOuter() == this)
+					Dat->ApplyRoomDetail(Mid);
 	for (UPointLightComponent* Light : DoorwayLights)
 		if (IsValid(Light)) Light->SetVisibility(ACERuntimeOptions::DynamicLightingQuality() == 2);
 	SetSunCastShadow(bRequestedSunCastShadow);

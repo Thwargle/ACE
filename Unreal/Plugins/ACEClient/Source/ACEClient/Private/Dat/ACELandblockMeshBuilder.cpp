@@ -307,7 +307,7 @@ bool FACELandblockMeshBuilder::BuildLodSections(const FACEBuiltLandblockMesh& Fu
 			const int32 LR = (CX + 1) * SideVert + CY;
 			const int32 TL = CX * SideVert + (CY + 1);
 			const int32 TR = (CX + 1) * SideVert + (CY + 1);
-			if (GetSplitDir(LandblockId, CX * PS, CY * PS))
+			if (GetSplitDir(LandblockId, CX, CY))
 			{
 				GridTris.Append({TL, LL, LR, TL, LR, TR});
 			}
@@ -396,7 +396,7 @@ bool FACELandblockMeshBuilder::BuildLodSections(const FACEBuiltLandblockMesh& Fu
 				Section.UVs.Add(FVector2D(CornerU[Corner], CornerV[Corner]));
 				Section.VertexColors.Add(FLinearColor::White);
 			}
-			if (GetSplitDir(LandblockId, CX * PS, CY * PS))
+			if (GetSplitDir(LandblockId, CX, CY))
 			{
 				Section.Triangles.Append({Base + 3, Base + 0, Base + 1, Base + 3, Base + 1, Base + 2});
 			}
@@ -584,6 +584,12 @@ uint32 FACELandblockMeshBuilder::GetPalCode(int32 R1, int32 R2, int32 R3, int32 
 		| (static_cast<uint32>(R3) << 22) | (static_cast<uint32>(R4) << 20);
 	const uint32 SizeBits = 1u << 28;
 	return SizeBits | RoadBits | TerrainBits;
+}
+
+const FACEDatTerrainTex* FACELandblockMeshBuilder::GetRoomDetailDescriptor()
+{
+	// LScape::SetDetailTexturing uses TexMerge entry 2 for EnvCells.
+	return EnsureTexMerge() && TexMerge.TerrainDesc.IsValidIndex(2) ? &TexMerge.TerrainDesc[2].TerrainTex : nullptr;
 }
 
 const FACEDatTerrainTex* FACELandblockMeshBuilder::TerrainDescriptor(uint32 TerrainType) const

@@ -1209,7 +1209,7 @@ uint64 FEnvironment::SceneryCacheKey() const
 
 uint64 FEnvironment::TerrainCacheKey(uint64 Original) const
 {
-	if (bClassicRendering) return Original ^ 0x4143310300000000ull;
+	if (bClassicRendering) return Original ^ 0x4143310400000000ull;
 	const uint8 TerrainMask = Enabled & (Grass | Ground);
 	return TerrainMask ? Original ^ (uint64(ContentCrc) << 16) ^ (0x4c53000700000000ull | TerrainMask) : Original;
 }

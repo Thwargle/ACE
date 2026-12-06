@@ -1023,9 +1023,11 @@ bool FACEDatTextureResolver::ResolveSurfaceWithAppearance(uint32 SurfaceId, int3
 	FACEDatTexture Tex;
 	bool bGotTex = false;
 	uint32 BestId = 0;
-	const uint32 ClassicId = St.Textures.Num() == 2 ? St.Textures[1] : 0;
-    const bool HasTwoSources = ClassicId && St.Textures[0] != ClassicId;
-    if (bClassicSource && HasTwoSources) St.Textures.Swap(0, 1);
+	// ImgTex::GetSurfaceDID at Very High prefers source zero when the highres archive is installed.
+	const bool HasTwoSources = St.Textures.Num() == 2 && St.Textures[0] != St.Textures[1];
+	const bool DropHighDetail = HasTwoSources && !HighRes;
+	const uint32 ClassicId = St.Textures[DropHighDetail ? 1 : 0];
+	if (bClassicSource && DropHighDetail) St.Textures.Swap(0, 1);
 	int32 BestArea = 0;
 	for (const uint32 TexId : St.Textures)
 	{
@@ -1184,11 +1186,11 @@ bool FACEDatTextureResolver::DecodeSurfaceTexture(uint32 SurfaceTextureId, FACED
 		return false;
 	}
 
-	// ImgTex::GetSurfaceDID selects source level 1 when ShouldDropHighDetail is true.
+	// Use the same Very High source choice for terrain as for object surfaces.
     if (bClassicSource)
     {
         FACEDatTexture Retail;
-        const uint32 Id = St.Textures.Num() == 2 ? St.Textures[1] : St.Textures[0];
+        const uint32 Id = St.Textures[St.Textures.Num() == 2 && !HighRes ? 1 : 0];
         if (LoadTexture(Id, Retail) && DecodeTexture(Retail, nullptr, Out) && Out.bHasPixels) return true;
         Out = {};
     }
@@ -1307,15 +1309,6 @@ UTexture2D* FACEDatTextureResolver::GetOrCreateSkyUTexture(uint32 SurfaceId, UOb
 	if (!ResolveSurfaceWithAppearance(SurfaceId, INDEX_NONE, nullptr, Decoded, 0, Classic) || !Decoded.bHasPixels || Decoded.Width <= 0)
     {
         return nullptr;
-    }
-    if (Classic && (Decoded.Width > 1 || Decoded.Height > 1))
-    {
-        TArray<FColor> Reduced;
-        const int32 W=FMath::Max(1,Decoded.Width/2), H=FMath::Max(1,Decoded.Height/2);
-        BoxFilterMip(Decoded.Pixels, Decoded.Width, Decoded.Height, Reduced, W, H, bScrolling, bScrolling, Decoded.bUsesAlpha);
-        Decoded.Pixels=MoveTemp(Reduced);
-        Decoded.Width=W;
-        Decoded.Height=H;
     }
 
     const TextureAddress Addr = bScrolling ? TA_Wrap : TA_Clamp;
