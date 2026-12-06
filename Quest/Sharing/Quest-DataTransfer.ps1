@@ -19,7 +19,7 @@ function Send-QuestDataFile {
     }
 }
 function Install-QuestData {
-    param([string]$DatDirectory, [string]$DiagnosticDirectory)
+    param([string]$DatDirectory, [string]$DiagnosticDirectory, [string]$RecoveryCommand = 'Repair-Quest.cmd')
     $saved = 'files/ACUnreal/Saved/DAT'
     $required = @('client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat')
     foreach ($name in $required) {
@@ -35,7 +35,7 @@ function Install-QuestData {
     foreach ($name in ($required + @('client_highres.dat'))) {
         $source = Join-Path $DatDirectory $name
         if (!(Test-Path -LiteralPath $source -PathType Leaf)) { continue }
-        Install-QuestFile $source $saved $name $DiagnosticDirectory 'Repair-Quest.cmd'
+        Install-QuestFile $source $saved $name $DiagnosticDirectory $RecoveryCommand
     }
 }
 function Resolve-QuestSkySource {
@@ -98,18 +98,19 @@ function Install-QuestFile {
         } catch {
             $failure = $_.Exception.Message
             $failures += "File: $name; attempt ${attempt}: $failure"
-            $diagnosticPath = Join-Path $DiagnosticDirectory 'Quest-Data.txt'
+            $reportName = if ($package -eq 'com.acecommunity.acunreal.mobile') { 'Android-Data.txt' } else { 'Quest-Data.txt' }
+            $diagnosticPath = Join-Path $DiagnosticDirectory $reportName
             try {
-                @("AC:VR data repair; $([DateTime]::Now.ToString('o'))", "Device: $Serial") + $failures |
+                @("Game data repair for $package at $([DateTime]::Now.ToString('o'))", "Device: $Serial") + $failures |
                     Set-Content -LiteralPath $diagnosticPath -Encoding UTF8
             } catch { Write-Host 'Could not save the data diagnostic file.' }
             if ($attempt -eq 3 -or $failure -match 'No space left|Permission denied|not debuggable') {
                 try { Invoke-Adb -Arguments ($deviceArgs + @('shell', 'run-as', $package, 'rm', '-f', $partial)) | Out-Host }
-                catch { Write-Warning "Reconnect the headset and retry to replace any partial transfer." }
-                throw "Game data installation did not complete. $failure See Quest-Data.txt. Run $RecoveryCommand after correcting the problem."
+                catch { Write-Warning "Reconnect the device and retry to replace any partial transfer." }
+                throw "Game data installation did not complete. $failure See $diagnosticPath. Run $RecoveryCommand after correcting the problem."
             }
             Write-Host $failure
-            Write-Host 'Checking the same Quest before retrying this file. Previously verified files are preserved.'
+            Write-Host 'Waiting for the same device before retrying this file.'
             $connection = Wait-QuestConnection -RequestedSerial $Serial
         }
     }

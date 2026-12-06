@@ -23,24 +23,11 @@ also save if the app goes into the background before you lift your finger.
 
 ## Install the downloaded preview
 
-Download the Android preview APK from [AC:Unreal downloads](https://thwargle.com/unreal/#android-setup).
-On a Windows PC, download/extract this repository (or clone it), install PowerShell 7,
-and install Google's Android SDK platform tools and build tools. You do not need
-Unreal Engine to install an existing APK. From the repository folder, run:
+1. Download the **Android USB setup for Windows** from [AC:Unreal downloads](https://thwargle.com/unreal/#android-setup). Right-click the ZIP and choose **Extract All**.
+2. Enable USB debugging, connect your unlocked phone or tablet to the PC with a USB data cable, and accept the USB debugging prompt.
+3. Double-click **Install-Android.cmd**. If prompted, select **client_portal.dat** from your updated Asheron's Call folder. Setup verifies the APK and your game files, copies missing DATs, and launches the game.
 
-```powershell
-& 'C:/Android/platform-tools/adb.exe' devices -l
-./Mobile/Install-Android.ps1 -Serial 'YOUR_DEVICE_SERIAL' `
-  -Apk 'C:/Users/YOU/Downloads/AC-Unreal-Android-v142.apk' `
-  -AdbPath 'C:/Android/platform-tools/adb.exe' `
-  -AaptPath 'C:/Android/build-tools/35.0.1/aapt.exe' `
-  -DatDirectory "C:/Turbine/Asheron's Call"
-```
-
-Replace the example paths and serial with your own. Keep `Mobile/` and `Quest/Sharing/`
-in their original repository structure: the installer uses the shared DAT-transfer helper.
-Unlock the device and authorize USB debugging when prompted. Later APK updates retain
-the copied DATs and settings; initial DAT setup still requires this USB helper.
+Run the same setup to repair missing game files. Players who already have their DATs can update with the direct APK. Both paths preserve accounts and settings.
 
 If the app closes on launch, long-press **AC:Unreal Mobile**, choose **Startup report**,
 and tap **Copy report**. Paste the report into your support message. For detailed

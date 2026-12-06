@@ -128,11 +128,11 @@ class ReleasePackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'must ship separately'):
             build.verify_client_plugin_boundary(windows)
 
-    def phone_fixture(self):
-        self.fixture(version=142)
+    def phone_fixture(self, version=142):
+        self.fixture(version=version)
         self.args.android_version = self.args.windows_version
         apk = put(self.root, 'Mobile/Packaged/Android_Multi/ACUnreal-arm64.apk', b'phone APK fixture')
-        manifest = {'package': 'com.acecommunity.acunreal.mobile', 'versionCode': 142,
+        manifest = {'package': 'com.acecommunity.acunreal.mobile', 'versionCode': version,
                     'version': self.args.android_version, 'bytes': apk.stat().st_size,
                     'sha256': build.sha(apk)}
         put(self.root, 'Mobile/Packaged/android-manifest.json', json.dumps(manifest))
@@ -151,6 +151,24 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(public['updates']['android'], meta['android'])
         self.assertEqual(public['updates']['quest'], meta['questApk'])
         self.assertNotEqual(public['updates']['android'], public['updates']['quest'])
+
+    def test_android_usb_setup_includes_installer_and_verified_apk(self):
+        apk = self.phone_fixture(173)
+        for name in ('Install-Android.cmd', 'Install-Android.ps1', 'Diagnose-Android.ps1',
+                     'Collect-Android-Logs.cmd', 'START-HERE.txt'):
+            put(self.root / 'Mobile', name, 'first line\nsecond line\n')
+        put(self.root, 'Quest/Sharing/Quest-DataTransfer.ps1')
+        release, meta = self.assemble()
+        public = self.publish_local(release)
+        self.assertEqual(public['updates']['android'], meta['android'])
+        setup = release / public['androidSetup']['file']
+        self.assertIn(build.sha(setup), (release / 'SHA256SUMS.txt').read_text())
+        with zipfile.ZipFile(setup) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(archive.read(meta['android']['file']), apk.read_bytes())
+            self.assertEqual(json.loads(archive.read('android-manifest.json'))['sha256'], build.sha(apk))
+            self.assertEqual(archive.read('Install-Android.cmd'), b'first line\r\nsecond line\r\n')
+            self.assertIn('Quest-DataTransfer.ps1', archive.namelist())
 
     def test_android_stale_build_rejected_before_release_is_created(self):
         apk = self.phone_fixture()

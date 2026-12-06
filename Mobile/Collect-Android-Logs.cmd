@@ -7,7 +7,7 @@ set "ACE_REPORT_RESULT=%ERRORLEVEL%"
 pause
 exit /b %ACE_REPORT_RESULT%
 # POWERSHELL
-param([string]$Serial, [string]$AdbPath, [string]$OutputDirectory, [switch]$TryOpenGL, [switch]$Bundle)
+param([string]$Serial, [string]$AdbPath, [string]$OutputDirectory, [switch]$TryOpenGL, [switch]$Bundle, [switch]$ForInstall)
 $ErrorActionPreference = 'Stop'
 $package = 'com.acecommunity.acunreal.mobile'
 $activity = "$package/com.epicgames.unreal.GameActivity"
@@ -71,7 +71,10 @@ function Select-Device {
         $rows = @(Read-Adb @('devices','-l') | Where-Object { $_ -match '^\S+\s+device(?:\s|$)' })
         $eligible = @(foreach ($row in $rows) {
             $id = ($row -split '\s+')[0]
-            if ((Read-Adb @('-s',$id,'shell','pm','list','packages',$package)) -contains "package:$package") { $row }
+            if ($ForInstall) {
+                $model = (Read-Adb @('-s',$id,'shell','getprop','ro.product.model') | Out-String).Trim()
+                if ($model -notmatch '^(?:Meta |Oculus )?Quest\b') { $row }
+            } elseif ((Read-Adb @('-s',$id,'shell','pm','list','packages',$package)) -contains "package:$package") { $row }
         })
         if ($eligible.Count -eq 1) { return ($eligible[0] -split '\s+')[0] }
         if ($eligible.Count -gt 1) {
@@ -82,6 +85,7 @@ function Select-Device {
         }
         Start-Sleep -Seconds 2
     } while ([DateTime]::UtcNow -lt $deadline)
+    if ($ForInstall) { throw 'No authorized phone or tablet found. Check USB debugging and the USB data cable, then run Install-Android.cmd again.' }
     throw 'No authorized device with AC:Unreal Mobile was found. Check USB debugging, the USB data cable, and the installed app, then run this file again.'
 }
 
@@ -127,6 +131,11 @@ try {
     $adb = Find-Adb
     if (!$Serial) { $Serial = Select-Device }
     if ($Serial -notmatch '^[A-Za-z0-9._:-]+$') { throw 'Invalid device serial.' }
+    if ($ForInstall) {
+        $model = (Device @('getprop','ro.product.model') | Out-String).Trim()
+        if (!$model -or $model -match '^(?:Meta |Oculus )?Quest\b') { throw 'Connect an Android phone or tablet for the mobile installer.' }
+        return [pscustomobject]@{AdbPath=$adb; Serial=$Serial; Model=$model}
+    }
     if (!(Device @('pm','path',$package) | Select-String '^package:')) {throw 'AC:Unreal Mobile is not installed on the selected device.'}
     $reportDir = if ($Bundle) { Join-Path $temporary 'reports' } else { $OutputDirectory }
     $null = New-Item -ItemType Directory -Force -Path $reportDir
