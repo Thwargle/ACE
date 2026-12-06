@@ -85,7 +85,7 @@ function Select-Device {
     throw 'No authorized device with AC:Unreal Mobile was found. Check USB debugging, the USB data cable, and the installed app, then run this file again.'
 }
 
-function Save-Report([string]$label, [string[]]$launch) {
+function Save-Report([string]$label, [string[]]$launch, [string]$since) {
     $lines = @(
         "Capture: $label"; "PC time: $([DateTimeOffset]::Now.ToString('o'))"
         $launch
@@ -102,7 +102,8 @@ function Save-Report([string]$label, [string[]]$launch) {
         $installed = (Device @('pm','list','packages','-U',$package)) -join ' '
         if ($installed -match "package:$([regex]::Escape($package))\s+uid:(\d+)") {
             $uid = $Matches[1]
-            Device @('logcat','-d', "--uid=$uid",'-b','main','-b','crash','-t','5000') |
+            $window = if ($since) { @('-T',$since) } else { @('-t','5000') }
+            Device (@('logcat','-d', "--uid=$uid",'-b','main','-b','crash') + $window) |
                 Select-String 'AndroidRuntime.*(FATAL EXCEPTION|Caused by:|Exception|Error|\bat [\w.$]+\()|Fatal signal|Abort message|stack corruption|UnsatisfiedLinkError|dlopen failed|backtrace:|#\d+ pc |LogRHI:|LogVulkanRHI:|LogAndroid:.*(GPU|OpenGL|Vulkan)|OpenGL ES|Fatal error:|OutOfMemoryError|Engine is initialized' |
                 Select-Object -Last 180 | ForEach-Object Line
         }
@@ -114,9 +115,11 @@ function Save-Report([string]$label, [string[]]$launch) {
 
 function Capture-Launch([string]$label, [string[]]$intent) {
     Write-Host "Starting AC:Unreal Mobile ($label). Please keep the tablet unlocked."
+    $since = (Device @('date','+%s.%N') | Select-Object -First 1).Trim()
+    if ($since -notmatch '^\d+\.\d+$') { $since = '' }
     $launch = @(Device (@('am','start','-S','-W','-n',$activity) + $intent))
     Start-Sleep -Seconds 15
-    Save-Report $label $launch
+    Save-Report $label $launch $since
 }
 
 $null = New-Item -ItemType Directory -Path $temporary
@@ -134,8 +137,19 @@ try {
         if ($Bundle) { $null = Capture-Launch 'normal' @('-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER') }
         if ($TryOpenGL) {
             $info = (Device @('dumpsys','package',$package)) -join "`n"
+            $renderer = Get-Content -LiteralPath $before | Where-Object { $_ -match '^\s*GLES:' } | Select-Object -First 1
+            $unsupportedGL = $renderer -match '\bOpenGL ES(?:-CM)?\s+(\d+)\.(\d+)\b' -and
+                ([int]$Matches[1] -lt 3 -or ([int]$Matches[1] -eq 3 -and [int]$Matches[2] -lt 2))
             if ($info -match 'versionCode=(\d+)' -and [int]$Matches[1] -ge 171) {
-                $after = Capture-Launch 'opengl' @('-a',"$package.OPENGL")
+                if ($unsupportedGL) {
+                    $reason = "Skipped the OpenGL retry because this driver reports less than OpenGL ES 3.2. The normal launch uses automatic renderer selection."
+                    Write-Host $reason
+                    $after = Join-Path $reportDir "Phone-Startup-$runId-opengl-skipped.txt"
+                    @($reason,$renderer,"versionCode=$($Matches[1])") |
+                        Set-Content -LiteralPath $after -Encoding UTF8
+                } else {
+                    $after = Capture-Launch 'opengl' @('-a',"$package.OPENGL")
+                }
                 if (!$Bundle) { $after }
             } else { Write-Host 'This installed version predates the OpenGL shortcut.' }
         }

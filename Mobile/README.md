@@ -46,7 +46,8 @@ If the app closes on launch, long-press **AC:Unreal Mobile**, choose **Startup r
 and tap **Copy report**. Paste the report into your support message. For detailed
 logs, connect the unlocked tablet to a Windows PC with USB debugging enabled
 and double-click `Collect-Android-Logs.cmd`. It finds the device, collects the
-original exit, retries a normal launch and OpenGL on supported builds, and saves
+original exit, retries a normal launch and tests OpenGL when the installed build
+and reported driver support it. It saves
 an `ACUnreal-Android-Logs-*.zip` beside the tool. It downloads Google's
 platform-tools if ADB is missing. The PowerShell command also accepts a device
 serial and an optional `-OutputDirectory`.
