@@ -659,17 +659,17 @@ void UACEClientSubsystem::SendIdentifyObject(int32 ObjectGuid)
 	}
 }
 
-void UACEClientSubsystem::SendRaiseAttribute(int32 AttributeId, int32 XpAmount)
+void UACEClientSubsystem::SendRaiseAttribute(int32 AttributeId, int64 XpAmount)
 {
-	if (Session && AttributeId > 0 && XpAmount > 0)
+	if (Session && AttributeId > 0 && XpAmount > 0 && XpAmount <= MAX_uint32)
 	{
 		Session->SendRaiseAttribute(static_cast<uint32>(AttributeId), static_cast<uint32>(XpAmount));
 	}
 }
 
-void UACEClientSubsystem::SendRaiseVital(int32 VitalId, int32 XpAmount)
+void UACEClientSubsystem::SendRaiseVital(int32 VitalId, int64 XpAmount)
 {
-	if (Session && VitalId > 0 && XpAmount > 0)
+	if (Session && VitalId > 0 && XpAmount > 0 && XpAmount <= MAX_uint32)
 	{
 		Session->SendRaiseVital(static_cast<uint32>(VitalId), static_cast<uint32>(XpAmount));
 	}

@@ -1304,6 +1304,11 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 			// Never coerce negative/zero → 0.6 — that made Use fire early and fail server-side.
 			const float UseRadiusAc = bServerMoveToActive ? ServerMoveToDistance : Target.UseRadius;
 			const float UseRadiusCm = UseRadiusAc * WorldScale;
+			if (ServerApproachMotion.IsSet())
+			{
+				ServerApproachMotion->UpdateMoveToGait(CylinderDistCm / WorldScale);
+				bRunning = ServerApproachMotion->bRunning;
+			}
 			// Match server IsWithinUseRadiusOf (cylinder gap ≤ UseRadius). No DistCm shortcut.
 
 			// MoveToManager::HandleMoveToPosition checks full 3D displacement, after arrival.
@@ -1795,7 +1800,27 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 	// Keep local prediction while Use approach is active, and for the full jump arc
 	// (otherwise SoftReconcile snaps idle airborne poses back to the ground).
 	// The network send threshold must not discard small local mouse turns.
-	bLocalPredicting = bMoving || !FMath::IsNearlyZero(PendingMouseTurnDegrees)
+	FVector StickyTargetLocation;
+	float StickyRadiiCm = 0.f;
+	if (ServerStickyTargetGuid)
+	{
+		const auto Session = Client->GetSession();
+		const auto* Target = Session ? Session->GetWorldObjects().Find(ServerStickyTargetGuid) : nullptr;
+		if (!Target || !Target->bHasPosition || bJumpAirborne || bVR)
+			ServerStickyTargetGuid = 0;
+		else
+		{
+			StickyTargetLocation = Target->Position.ToUnrealLocation(WorldScale);
+			float RadiusAc, HeightAc;
+			GetTargetSetupSizeAc(*Target, RadiusAc, HeightAc);
+			StickyRadiiCm = (PlayerSetupRadiusAc * GetLocalCreatureScale() + RadiusAc) * WorldScale;
+			if (auto* Mode = GetWorld()->GetAuthGameMode())
+				if (auto* Presenter = Mode->FindComponentByClass<UACEWorldPresenterComponent>())
+					if (auto* Actor = Presenter->FindEntityActor(ServerStickyTargetGuid))
+						StickyTargetLocation = Actor->GetActorLocation();
+		}
+	}
+	bLocalPredicting = ServerStickyTargetGuid != 0 || bMoving || !FMath::IsNearlyZero(PendingMouseTurnDegrees)
 		|| bServerMoveToActive || bServerTurnActive || bJumpAirborne || bJumpCharging || bWalkingTransitionThisFrame || !LandingWorldAceVelocity.IsNearlyZero() || LandingRootTrack.IsActive()
 		|| (bVR && !VR->IsMovementBlocked());
 	const bool bChanged =
@@ -1818,7 +1843,7 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 	// leave a held axis whose release could be swallowed by this use freeze.
 	const bool bFreezeMoveToState = !bManualKeys && !bMouseTurnSend && !bMouseTurnSent && !bJumpAirborne && !bJumpCharging
 		&& !bManualMovementCommandSent
-		&& (bServerMoveToActive || bServerTurnActive || ReadingMovementSequence || bAwaitingUseDone || ApproachUseSendCount > 0 || Client->IsUseBusy());
+		&& (ServerStickyTargetGuid != 0 || bServerMoveToActive || bServerTurnActive || ReadingMovementSequence || bAwaitingUseDone || ApproachUseSendCount > 0 || Client->IsUseBusy());
 
 	if (bFreezeMoveToState)
 	{
@@ -1911,6 +1936,13 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 		const float Distance=(Travel.Size()+WalkingRootDelta.GetTranslation().Size())*GetLocalCreatureScale()*WorldScale;
 		MovementSteps=FMath::Max(1,FMath::CeilToInt(Distance/FMath::Max(1.f,GetPlayerCollisionBody().Radii[0])));
 	}
+	if (ServerStickyTargetGuid)
+	{
+		const FVector ToTarget = StickyTargetLocation - PredictedPose.ToUnrealLocation(WorldScale);
+		const FVector Offset = ACERetailUseRange::StickyOffset(ToTarget, StickyRadiiCm, Client->GetRunRate(),
+			FMath::Min(MovementFrameTime, ServerStickySeconds), WorldScale);
+		MovementSteps = FMath::Max(MovementSteps, FMath::CeilToInt(Offset.Size() / FMath::Max(1.f, GetPlayerCollisionBody().Radii[0])));
+	}
 	DeltaTime = MovementFrameTime / MovementSteps;
 	// Residency can change between substeps, but the world cannot stream new
 	// components in the middle of this synchronous movement loop. Reuse the
@@ -1995,7 +2027,8 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 				const float GroundScale = GetLocalCreatureScale();
 				// Backward motion remains WalkForward played negatively, even
 				// with Run held (CMotionInterp::apply_run_to_command).
-				const float ForwardSpeed = (F<0.f ? Client->GetLocomotionSpeed(false)
+				const float ForwardSpeed = bServerMoveToActive && ServerApproachMotion.IsSet()
+					? ServerApproachMotion->ForwardUnitsPerSecond * GroundScale : (F<0.f ? Client->GetLocomotionSpeed(false)
 					* (bRunning?Client->GetRunRate():1.f) : Client->GetLocomotionSpeed(bRunning)) * GroundScale;
 				const float SideSpeed = Client->GetSidestepSpeed(bRunning) * GroundScale;
 				// ACE MotionInterp: WalkBackwards → WalkForward with speed *= -0.65.
@@ -2053,6 +2086,18 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 				Pred.NormalizeOutdoorLandblock();
 			}
 
+			if (ServerStickyTargetGuid)
+			{
+				const FVector From = (bHavePredictedPose ? PredictedPose : Pred).ToUnrealLocation(WorldScale);
+				const FVector To = StickyTargetLocation - From;
+				const FVector Offset = ACERetailUseRange::StickyOffset(To, StickyRadiiCm, Client->GetRunRate(),
+					FMath::Min(DeltaTime, ServerStickySeconds), WorldScale);
+				Pred.SetLocationFromUnreal(FVector(From.X + Offset.X, From.Y + Offset.Y, Pred.ToUnrealLocation(WorldScale).Z), WorldScale);
+				if (To.SizeSquared2D() > SMALL_NUMBER)
+					Pred.SetAceFacingFromUnrealDir2D(To.GetSafeNormal2D());
+				ServerStickySeconds -= DeltaTime;
+				if (ServerStickySeconds <= 0.f) ServerStickyTargetGuid = 0;
+			}
 			if (bLocalPredicting)
 			{
 				bHavePredictedPose = true;
@@ -7500,26 +7545,11 @@ float AACEPlayerController::GetStepDownHeightCm() const
 	return StepAc * WorldScale;
 }
 
-float AACEPlayerController::GetUseCylinderDistanceCm(
-	const FACEWorldObject& Target, const FVector& SelfOriginCm, const FVector& TargetOriginCm) const
+void AACEPlayerController::GetTargetSetupSizeAc(const FACEWorldObject& Target, float& TargetRadiusAc, float& TargetHeightAc) const
 {
-	// Match retail MoveToManager::GetCurrentDistance and server
-	// WorldObject.GetCylinderDistance, using the authored Setup dimensions.
-	float SelfScale = 1.f;
-	if (Client)
-	{
-		FACEWorldObject Self;
-		if (Client->GetWorldObject(Client->GetPlayerGuid(), Self))
-		{
-			SelfScale = Self.Scale > KINDA_SMALL_NUMBER ? Self.Scale : 1.f;
-		}
-	}
-	const float SelfRadiusAc = FMath::Max(0.f, PlayerSetupRadiusAc * SelfScale);
-	const float SelfHeightAc = FMath::Max(0.f, PlayerSetupHeightAc * SelfScale);
-
 	const float TargetScale = Target.Scale > KINDA_SMALL_NUMBER ? Target.Scale : 1.f;
-	float TargetRadiusAc = 0.25f;
-	float TargetHeightAc = 0.f;
+	TargetRadiusAc = 0.25f;
+	TargetHeightAc = 0.f;
 	if (Target.SetupId != 0)
 	{
 		if (UGameInstance* GI = GetGameInstance())
@@ -7536,6 +7566,19 @@ float AACEPlayerController::GetUseCylinderDistanceCm(
 			}
 		}
 	}
+}
+
+float AACEPlayerController::GetUseCylinderDistanceCm(
+	const FACEWorldObject& Target, const FVector& SelfOriginCm, const FVector& TargetOriginCm) const
+{
+	// Match retail MoveToManager::GetCurrentDistance and server
+	// WorldObject.GetCylinderDistance, using the authored Setup dimensions.
+	const float SelfScale = GetLocalCreatureScale();
+	const float SelfRadiusAc = FMath::Max(0.f, PlayerSetupRadiusAc * SelfScale);
+	const float SelfHeightAc = FMath::Max(0.f, PlayerSetupHeightAc * SelfScale);
+
+	float TargetRadiusAc, TargetHeightAc;
+	GetTargetSetupSizeAc(Target, TargetRadiusAc, TargetHeightAc);
 
 	return ACERetailUseRange::CylinderDistance(SelfOriginCm, SelfRadiusAc * WorldScale, SelfHeightAc * WorldScale,
 		TargetOriginCm, TargetRadiusAc * WorldScale, TargetHeightAc * WorldScale);
@@ -7687,6 +7730,9 @@ void AACEPlayerController::HandleVitalsUpdated(const FACEPlayerVitals& /*Vitals*
 
 void AACEPlayerController::ClearServerMoveTo()
 {
+	ServerStickyTargetGuid = 0;
+	ServerStickySeconds = 0.f;
+	ServerApproachMotion.Reset();
 	ReadingMovementSequence = 0;
 	bServerMoveToActive = false;
 	bServerTurnActive = false;
@@ -7780,6 +7826,8 @@ void AACEPlayerController::BeginUseApproach(int32 TargetGuid, float DistanceAc, 
 	{
 		return;
 	}
+	ServerApproachMotion.Reset();
+	ServerStickyTargetGuid = 0;
 	bManualMovementCommandSent = false; // The use approach now owns the pending stop.
 	// The interaction takes over the previous mouse turn. Its delayed half-
 	// second release must not become a new MoveToState after Use/Give: ACE treats
@@ -8052,6 +8100,7 @@ void AACEPlayerController::InteractWithObject(int32 ObjectGuid)
 
 void AACEPlayerController::ReclaimManualMovement()
 {
+	ServerStickyTargetGuid = 0;
 	// Retail CommandInterpreter::TakeControlFromServer stops the server's
 	// forward substate and reapplies ALL held command lists, including turn
 	// and sidestep. Comparing axes alone misses a cast arriving while those
@@ -8118,6 +8167,7 @@ void AACEPlayerController::BeginServerMoveTo(const FACEObjectMotionState& Motion
 	if (bServerMoveToActive && ServerMoveToTargetGuid == Motion.MoveToTargetGuid)
 	{
 		// Repeated server MoveTo updates must not restart Turning after the straight run begins.
+		ServerApproachMotion = Motion;
 		ServerMoveToDistance = Motion.MoveToDistance;
 		ServerMoveToSpeed = FMath::Max(0.f, Motion.MoveToSpeed);
 		ServerMoveToFailDistance = Motion.MoveToFailDistance;
@@ -8131,6 +8181,7 @@ void AACEPlayerController::BeginServerMoveTo(const FACEObjectMotionState& Motion
 	const bool bFire = bKeepMoveOnly ? false : (bResendUseWhenInRange || bKeepPickup);
 	// MoveToDistance can be negative (portal overlap UseRadius) — pass through unchanged.
 	BeginUseApproach(Motion.MoveToTargetGuid, Motion.MoveToDistance, bKeepPickup, bFire, ApproachPickupAmount);
+	ServerApproachMotion = Motion;
 	bServerControlledMotion = true;
 	ServerMoveToSpeed = FMath::Max(0.f, Motion.MoveToSpeed);
 	ServerMoveToFailDistance = Motion.MoveToFailDistance;
@@ -8214,6 +8265,13 @@ void AACEPlayerController::HandleMotionUpdate(int32 ObjectGuid, const FACEObject
 			ClearServerMoveTo();
 		}
 	}
+
+	// MovementManager unpacks the sticky target after the interpreted swing.
+	// It drives the possessed body's collision and reported feet just as it does an observer's.
+	if (Motion.StickyTargetGuid && bApproachMoveOnly) ClearServerMoveTo();
+	ServerStickyTargetGuid = IsVRActive() ? 0 : Motion.StickyTargetGuid;
+	ServerStickySeconds = ServerStickyTargetGuid ? 1.f : 0.f;
+	if (ServerStickyTargetGuid) bServerControlledMotion = true;
 
 	// Server CurrentStyle / cast-attack Commands apply to the local pawn appearance too.
 	// Ignore transient NonCombat from SwitchCombatStyles while CombatMode is still armed —

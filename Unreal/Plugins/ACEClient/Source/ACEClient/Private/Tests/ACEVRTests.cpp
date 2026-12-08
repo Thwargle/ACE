@@ -3278,7 +3278,7 @@ bool FACEVRRigTest::RunTest(const FString& Parameters)
                 auto* NativeDat=GI->GetSubsystem<UACEDatSubsystem>();
                 for(int32 Count:{1,10})
                 {
-                    int64 ExpectedXP=0;NativeDat->TryGetAttributeXpToNextRank(0,ExpectedXP,nullptr,Count);
+                    int64 ExpectedXP=0;NativeDat->TryGetStatRaiseCost(NativeSession.PlayerVitals,1,0,ExpectedXP,nullptr,Count);
                     NativeSession.CachedC2SPackets.Reset();
                     ClickMenu(false,FName(*FString::Printf(TEXT("+%d\n%lld XP"),Count,ExpectedXP)));
                     const auto Bytes=ActionPayload(ACEGameAction::RaiseAttribute);FACEBinaryReader NativeReader(Bytes);

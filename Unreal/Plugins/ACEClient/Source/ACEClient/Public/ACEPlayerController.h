@@ -228,6 +228,7 @@ public:
 	bool IsJumpAirborne() const { return bJumpAirborne; }
 
 	/** Exact server Position.CylinderDistance using Setup radius/height (returns edge distance in cm). */
+	void GetTargetSetupSizeAc(const FACEWorldObject& Target, float& RadiusAc, float& HeightAc) const;
 	float GetUseCylinderDistanceCm(const FACEWorldObject& Target, const FVector& SelfOriginCm,
 		const FVector& TargetOriginCm) const;
 
@@ -397,6 +398,9 @@ protected:
 	int32 ServerMoveToTargetGuid = 0;
 	float ServerMoveToDistance = 0.6f;
 	float ServerMoveToSpeed = 1.f;
+	int32 ServerStickyTargetGuid = 0;
+	float ServerStickySeconds = 0.f;
+	TOptional<FACEObjectMotionState> ServerApproachMotion;
 	/** MoveTo FailDistance in AC units (melee charge default 15). 0 = no local fail check. */
 	float ServerMoveToFailDistance = 0.f;
 	FACEPosition ApproachStartPose;

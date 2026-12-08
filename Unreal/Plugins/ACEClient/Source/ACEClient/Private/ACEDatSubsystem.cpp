@@ -10577,26 +10577,41 @@ static bool XpToNextFromList(const TArray<uint32>& List, int32 CurrentXpSpent, i
 	return true;
 }
 
-bool UACEDatSubsystem::TryGetAttributeXpToNextRank(int32 CurrentXpSpent, int64& OutXpNeeded, int64* OutMaxSpendable, int32 RankCount)
+bool UACEDatSubsystem::TryGetStatRaiseCost(const FACEPlayerVitals& Vitals, int32 AttributeId, int32 VitalId,
+	int64& Cost, int64* MaxSpendable, int32 RankCount)
 {
-	if (!EnsureXpTableLoaded())
-	{
-		OutXpNeeded = 0;
-		if (OutMaxSpendable) { *OutMaxSpendable = 0; }
-		return false;
-	}
-	return XpToNextFromList(AttributeXpList, CurrentXpSpent, OutXpNeeded, OutMaxSpendable, RankCount);
-}
+	Cost = 0;
+	if (MaxSpendable) *MaxSpendable = 0;
+	if (!EnsureXpTableLoaded()) return false;
 
-bool UACEDatSubsystem::TryGetVitalXpToNextRank(int32 CurrentXpSpent, int64& OutXpNeeded, int64* OutMaxSpendable, int32 RankCount)
-{
-	if (!EnsureXpTableLoaded())
+	int32 Rank;
+	uint32 Spent;
+	const TArray<uint32>& Costs = AttributeId ? AttributeXpList : VitalXpList;
+	if (AttributeId >= 1 && AttributeId <= 6 && VitalId == 0)
 	{
-		OutXpNeeded = 0;
-		if (OutMaxSpendable) { *OutMaxSpendable = 0; }
-		return false;
+		Rank = Vitals.GetAttributeRanks(AttributeId);
+		Spent = static_cast<uint32>(Vitals.GetAttributeXpSpent(AttributeId));
 	}
-	return XpToNextFromList(VitalXpList, CurrentXpSpent, OutXpNeeded, OutMaxSpendable, RankCount);
+	else if (AttributeId == 0)
+	{
+		switch (VitalId)
+		{
+		case 1: Rank = Vitals.HealthRanks; Spent = Vitals.HealthXpSpent; break;
+		case 3: Rank = Vitals.StaminaRanks; Spent = Vitals.StaminaXpSpent; break;
+		case 5: Rank = Vitals.ManaRanks; Spent = Vitals.ManaXpSpent; break;
+		default: return false;
+		}
+	}
+	else return false;
+
+	if (Costs.Num() < 2 || Rank < 0) return false;
+	// gmAttributeUI indexes by the reported level_from_cp even when a shard granted ranks.
+	const int32 Remaining = Costs.Num() - 1 - Rank;
+	if (Remaining <= 0) return true;
+	const int32 Target = Rank + FMath::Clamp(RankCount, 1, Remaining);
+	Cost = FMath::Max<int64>(0, int64(Costs[Target]) - Spent);
+	if (MaxSpendable) *MaxSpendable = FMath::Max<int64>(0, int64(Costs.Last()) - Spent);
+	return true;
 }
 
 bool UACEDatSubsystem::TryGetSkillXpToNextRank(int32 AdvancementClass, int32 CurrentXpSpent, int64& OutXpNeeded, int64* OutMaxSpendable, int32 RankCount)

@@ -48,6 +48,25 @@ bool FACERemoteMovementReplayTest::RunTest(const FString&)
   O.PhysicsState=ACEPhysicsState::Gravity;O.bHasPosition=true;O.Position=P;
   auto* A=World->SpawnActor<AACEWorldEntityActor>();A->InitializeFromObject(O,100,false);return A;
  };
+ // Two observers can be at different predicted frames on entering a room.
+ // A grounded F748's sampled velocity must not carry either runner past the stop.
+ for (bool StopFirst : {false,true})
+ {
+  auto* Observer=Spawn();
+  FACEObjectMotionState Run;Run.bMoving=Run.bRunning=true;Run.Forward=1;Run.ForwardCommand=7;
+  Run.AnimPlayRate=1;Run.ForwardUnitsPerSecond=4;Observer->ApplyMotionState(Run);
+  for (int32 I=0;I<(StopFirst?30:12);++I) Observer->Tick(1.f/60.f);
+  FACEObjectMotionState Idle;Idle.ForwardCommand=3;
+  if (StopFirst) Observer->ApplyMotionState(Idle);
+  FACEPosition Stop=P;Stop.Location.Y+=4;Stop.bHasVelocity=true;Stop.Velocity=FVector(0,5,.25);
+  Observer->ApplyACEPosition(Stop);
+  TestFalse(TEXT("Grounded position sample does not start ballistic movement"),Observer->bHavePhysicsVelocity);
+  if (!StopFirst) Observer->ApplyMotionState(Idle);
+  for(int32 I=0;I<180;++I) Observer->Tick(1.f/60.f);
+  TestTrue(TEXT("Both delivery orders settle at the same indoor stop"),
+   FVector::Dist2D(Observer->GetActorLocation(),Stop.ToUnrealLocation(100))<=5.1);
+  Observer->Destroy();
+ }
   auto ReadRoot=[&](uint32 Id,float Speed,float FrameRate=30.f,bool Loop=false)
   {
    TArray<uint8> Bytes;Dat->GetPortalDat()->ReadFile(Id,Bytes);

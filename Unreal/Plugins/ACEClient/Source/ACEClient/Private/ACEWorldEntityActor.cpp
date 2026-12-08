@@ -1,5 +1,6 @@
 #include "ACEWorldEntityActor.h"
 #include "ACERetailTurn.h"
+#include "ACERetailUseRange.h"
 #include "VR/ACEVRComponent.h"
 #include "VR/ACEVRRemoteAvatarComponent.h"
 #include "ACEProfiling.h"
@@ -300,6 +301,8 @@ void AACEWorldEntityActor::InitializeFromObject(const FACEWorldObject& Object, f
 		// initializes prediction at the old actor position and suppresses spawn snap.
 		AcePhysicsOmega = Object.Omega;
 		FACEPosition SpawnPosition = Object.Position;
+		if (Object.bIsPlayer && SpawnPosition.bHasContactState)
+			SpawnPosition.bHasVelocity = false; // cached F748 on streamed re-entry
 		if (Object.bHasPhysicsTimestamps)
 		{
 			SpawnPosition.bHasTeleportSequence = true;
@@ -1633,10 +1636,8 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 					// Retail StickyManager::adjust_offset maintains 0.3m between
 					// body edges, including backing away when the target moves in.
 					// The ordinary body sweep below validates this displacement.
-					const float Gap=FVector::Dist2D(Target,RemotePredictLocation)-GetMeleeBodyRadius()-Radius-.3f*WorldScale;
-					const float MaxSpeed=20.f*RemoteMotion.MoveToRunRate;
-					const float Limit=(MaxSpeed>.0002f?MaxSpeed:15.f)*WorldScale*Step;
-					StickyDestination=PredictionStart+Direction*FMath::Clamp(Gap,-Limit,Limit);
+					StickyDestination = PredictionStart + ACERetailUseRange::StickyOffset(Target - RemotePredictLocation,
+						GetMeleeBodyRadius() + Radius, RemoteMotion.MoveToRunRate, Step, WorldScale);
 					RemoteStickySeconds=FMath::Max(0.f,RemoteStickySeconds-Step);
 				}
 				else RemoteMotion.StickyTargetGuid = 0;
@@ -2547,7 +2548,9 @@ void AACEWorldEntityActor::ApplyACEPosition(const FACEPosition& Position, bool b
 	bHaveRemotePredict = true;
 
 	const bool bMissile = (PhysicsState & ACEPhysicsState::Missile) != 0;
-	if (Position.bHasVelocity)
+	// MoveOrTeleport uses a creature position packet as a destination. Its
+	// sampled velocity is not a VectorUpdate impulse, even on a slope.
+	if (Position.bHasVelocity && !(bPositionEvent && Creature && !bMissile))
 	{
 		ApplyPhysicsVelocity(Position.Velocity, AcePhysicsOmega);
 	}

@@ -8881,29 +8881,13 @@ void UACEUIGameplayBinder::RefreshAttributeOverlays()
 	// Retail Footer_Text: XP to raise for the selected attribute + unassigned XP.
 	const bool bHasSel = SelectedAttributeRow >= 0 && SelectedAttributeRow < 9;
 	SyncStatFooterChrome();
-	int32 SelXpSpent = 0;
 	int64 SelXpToNext = 0;
 	int64 SelMaxSpend = 0;
 	bool bAttributeXpKnown = false;
 	if (bHasSel && Dat)
 	{
 		const FAttrRow& Sel = Rows[SelectedAttributeRow];
-		if (Sel.AttrId != 0)
-		{
-			SelXpSpent = LastVitals.GetAttributeXpSpent(Sel.AttrId);
-			bAttributeXpKnown = Dat->TryGetAttributeXpToNextRank(SelXpSpent, SelXpToNext, &SelMaxSpend);
-		}
-		else
-		{
-			switch (Sel.VitalId)
-			{
-			case 1: SelXpSpent = LastVitals.HealthXpSpent; break;
-			case 3: SelXpSpent = LastVitals.StaminaXpSpent; break;
-			case 5: SelXpSpent = LastVitals.ManaXpSpent; break;
-			default: break;
-			}
-			bAttributeXpKnown = Dat->TryGetVitalXpToNextRank(SelXpSpent, SelXpToNext, &SelMaxSpend);
-		}
+		bAttributeXpKnown = Dat->TryGetStatRaiseCost(LastVitals, Sel.AttrId, Sel.VitalId, SelXpToNext, &SelMaxSpend);
 	}
 	FString StatTitle = TEXT("Select an Attribute to Improve");
 	int32 Bonus = 0;
@@ -8946,8 +8930,8 @@ void UACEUIGameplayBinder::RefreshAttributeOverlays()
 	int64 XpTen = 0;
 	if (bHasSel && Dat)
 	{
-		if (Rows[SelectedAttributeRow].AttrId != 0) Dat->TryGetAttributeXpToNextRank(SelXpSpent, XpTen, nullptr, 10);
-		else Dat->TryGetVitalXpToNextRank(SelXpSpent, XpTen, nullptr, 10);
+		const FAttrRow& Sel = Rows[SelectedAttributeRow];
+		Dat->TryGetStatRaiseCost(LastVitals, Sel.AttrId, Sel.VitalId, XpTen, nullptr, 10);
 	}
 	const bool bCanRaise10 = bCanRaise && XpTen > 0 && LastVitals.AvailableExperience >= XpTen;
 	SyncRaiseButtonChrome(bCanRaise, bCanRaise10);
@@ -9360,15 +9344,7 @@ void UACEUIGameplayBinder::RefreshSkillOverlays()
 			{
 				bCanRaise1 = LastVitals.AvailableExperience >= XpToNext;
 				int64 XpTen = 0;
-				if (ActiveSkillTab == TEXT("SkillPage"))
-				{
-					for (const auto& S : LastVitals.Skills) if (S.SkillId == SelectedSkillId)
-						Dat->TryGetSkillXpToNextRank(S.AdvancementClass, S.XpSpent, XpTen, nullptr, 10);
-				}
-				else if (SelectedAttributeRow < 6)
-					Dat->TryGetAttributeXpToNextRank(LastVitals.GetAttributeXpSpent(SelectedAttributeRow == 2 ? 4 : SelectedAttributeRow == 3 ? 3 : SelectedAttributeRow + 1), XpTen, nullptr, 10);
-				else
-					Dat->TryGetVitalXpToNextRank(SelectedAttributeRow == 6 ? LastVitals.HealthXpSpent : SelectedAttributeRow == 7 ? LastVitals.StaminaXpSpent : LastVitals.ManaXpSpent, XpTen, nullptr, 10);
+				Dat->TryGetSkillXpToNextRank(Sel->AdvancementClass, Sel->XpSpent, XpTen, nullptr, 10);
 				bCanRaise10 = XpTen > 0 && LastVitals.AvailableExperience >= XpTen;
 			}
 		}
@@ -9650,25 +9626,8 @@ void UACEUIGameplayBinder::RaiseSelectedStat(int32 Multiplier)
 		{ 0, 1 }, { 0, 3 }, { 0, 5 },
 	};
 	const FAttrRow& Sel = Rows[SelectedAttributeRow];
-	int32 XpSpent = 0;
-	int64 XpToNext = 0;
-	int64 MaxSpend = 0;
-	if (Sel.AttrId != 0)
-	{
-		XpSpent = LastVitals.GetAttributeXpSpent(Sel.AttrId);
-		Dat->TryGetAttributeXpToNextRank(XpSpent, XpToNext, &MaxSpend, FMath::Max(1, Multiplier));
-	}
-	else
-	{
-		switch (Sel.VitalId)
-		{
-		case 1: XpSpent = LastVitals.HealthXpSpent; break;
-		case 3: XpSpent = LastVitals.StaminaXpSpent; break;
-		case 5: XpSpent = LastVitals.ManaXpSpent; break;
-		default: break;
-		}
-		Dat->TryGetVitalXpToNextRank(XpSpent, XpToNext, &MaxSpend, FMath::Max(1, Multiplier));
-	}
+	int64 XpToNext = 0, MaxSpend = 0;
+	Dat->TryGetStatRaiseCost(LastVitals, Sel.AttrId, Sel.VitalId, XpToNext, &MaxSpend, Multiplier);
 	if (LastVitals.AvailableExperience <= 0)
 	{
 		PostInventorySystemMessage(TEXT("You have no unassigned experience."));
@@ -9683,14 +9642,13 @@ void UACEUIGameplayBinder::RaiseSelectedStat(int32 Multiplier)
 	if (Multiplier > 0 && LastVitals.AvailableExperience < Wanted) return;
 	Wanted = FMath::Min3<int64>(Wanted, MaxSpend, LastVitals.AvailableExperience);
 	Wanted = FMath::Max<int64>(1, Wanted);
-	const int32 Spend = static_cast<int32>(FMath::Min<int64>(Wanted, MAX_int32));
 	if (Sel.AttrId != 0)
 	{
-		Client->SendRaiseAttribute(Sel.AttrId, Spend);
+		Client->SendRaiseAttribute(Sel.AttrId, Wanted);
 	}
 	else
 	{
-		Client->SendRaiseVital(Sel.VitalId, Spend);
+		Client->SendRaiseVital(Sel.VitalId, Wanted);
 	}
 }
 

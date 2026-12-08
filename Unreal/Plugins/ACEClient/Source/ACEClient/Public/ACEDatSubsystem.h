@@ -495,8 +495,7 @@ public:
 	 * AttributeXpList[r] is cumulative XP required for rank r.
 	 * Returns XP still needed to reach the next rank from current ExperienceSpent.
 	 */
-	bool TryGetAttributeXpToNextRank(int32 CurrentXpSpent, int64& OutXpNeeded, int64* OutMaxSpendable = nullptr, int32 RankCount = 1);
-	bool TryGetVitalXpToNextRank(int32 CurrentXpSpent, int64& OutXpNeeded, int64* OutMaxSpendable = nullptr, int32 RankCount = 1);
+	bool TryGetStatRaiseCost(const FACEPlayerVitals& Vitals, int32 AttributeId, int32 VitalId, int64& Cost, int64* MaxSpendable = nullptr, int32 RankCount = 1);
 	/** Trained (SAC=2) or Specialized (SAC=3) skill XP tables from 0x0E000018. */
 	bool TryGetSkillXpToNextRank(int32 AdvancementClass, int32 CurrentXpSpent, int64& OutXpNeeded, int64* OutMaxSpendable = nullptr, int32 RankCount = 1);
 	/** Retail skill meter: XP within the server-reported rank, not remaining XP to the skill cap. */
