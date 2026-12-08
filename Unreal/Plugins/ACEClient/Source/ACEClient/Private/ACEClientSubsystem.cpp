@@ -19,6 +19,10 @@
 #include "Engine/GameInstance.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
+#if PLATFORM_ANDROID
+#include "Misc/CoreDelegates.h"
+#include "Mobile/ACEMobileSettings.h"
+#endif
 
 static TAutoConsoleVariable<int32> CVarACEFrameHitches(TEXT("ace.Performance.Hitches"),1,
 	TEXT("Log up to 20 slow gameplay frames per session, at least 10 seconds apart. No capture or GPU readback."));
@@ -42,6 +46,13 @@ void UACEClientSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Super::Initialize(Collection);
 	Collection.InitializeDependency<UACEDatSubsystem>();
 	Session = MakeShared<FACESession>();
+#if PLATFORM_ANDROID
+	if (UACEMobileSettings::IsEnabled())
+	{
+		FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddSP(Session.ToSharedRef(), &FACESession::EnterMobileBackground);
+		FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddSP(Session.ToSharedRef(), &FACESession::ResumeMobileSession);
+	}
+#endif
 
 	UIElementManager = NewObject<UACEUIElementManager>(this);
 	UIElementManager->Initialize();
@@ -242,6 +253,10 @@ void UACEClientSubsystem::Deinitialize()
 	if (Session)
 	{
 		// Best-effort CharacterLogOff before sockets close (PIE stop / map unload).
+#if PLATFORM_ANDROID
+		FCoreDelegates::ApplicationWillEnterBackgroundDelegate.RemoveAll(Session.Get());
+		FCoreDelegates::ApplicationHasEnteredForegroundDelegate.RemoveAll(Session.Get());
+#endif
 		Session->RequestLogOff();
 		Session->Disconnect();
 		Session.Reset();

@@ -2461,6 +2461,16 @@ void AACEWorldEntityActor::ApplyACEPosition(const FACEPosition& Position, bool b
 		}
 		PendingRemoteLanding.Reset();
 	}
+	// A grounded position received after Ready already accounts for the
+	// follower's travel. Finish the remaining stride visually while ordinary
+	// interpolation brings the body to that position.
+	if (bIsPlayer && bPositionEvent && Position.bHasContactState && Position.bIsGrounded
+		&& RemoteMotion.MovementType == 0 && !RemoteMotion.bMoving && !RemoteMotion.ActionCommand
+		&& ACEMotion::NormalizeCommand(RemoteMotion.ForwardCommand) == ACEMotion::Ready
+		&& RemoteWalkingMotion.HasPending())
+	{
+		RemoteWalkingMotion.bStopPositionConfirmed = true;
+	}
 	// SmartBox::HandleReceivedPosition constrains remote bodies from their
 	// current frame after an accepted MoveOrTeleport, with zero accumulated
 	// travel. CreateObject/appearance descriptors are not new position events.

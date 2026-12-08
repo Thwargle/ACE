@@ -1,7 +1,9 @@
-# AC:Unreal / AC:VR v176
+# AC:Unreal / AC:VR v177
 
-Windows, PC VR, Linux, Quest and Android share version **2026.12.07.176**.
+Windows, PC VR, Linux, Quest and Android share version **2026.12.07.177**.
 
-- The Attributes panel now uses the ranks your server reports to decide whether you can spend XP. Attributes and vitals at their training limit show **Infinite** and disable both raise buttons, including on custom servers that grant ranks through commands such as `/attr`.
-- When the server directs a melee charge, your character runs into reach of the target. Auto-repeat attacks also follow the server's movement instructions.
-- Other players now settle at the position the server reports when they stop on the ground. This fixes a case where a following character appeared to keep moving down a hallway on another client.
+- Android players can turn on Low Data Mode for cellular connections or all networks. It reduces idle network traffic and defers automatic update downloads. Movement and combat commands still go through immediately.
+- Mobile HUD controls can be moved closer together and can overlap. The layout editor lets you select a covered control to move it again.
+- Android keeps the game connection alive during a brief switch to another app when the operating system keeps the game running and the server session is still active.
+- Android startup can recover from a failed renderer launch. The Windows USB setup also detects a single connected device when no serial is supplied.
+- Remote characters now stop extrapolating grounded movement when a stop is confirmed, addressing followers that appeared to continue down a hallway.

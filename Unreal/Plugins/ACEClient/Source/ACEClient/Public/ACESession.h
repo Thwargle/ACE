@@ -301,6 +301,8 @@ public:
 	/** Retail logoff presentation starts 3 seconds after requesting (23 for PK/PKLite). */
 	double GetLogOffPortalStartTime() const { return LogOffPortalStartTime; }
 	void Tick(float DeltaSeconds);
+	void EnterMobileBackground();
+	void ResumeMobileSession();
 	/** Retail CObjectMaint grace period outside cell/PVS interest, independent of the camera. */
 	void MaintainWorldObjectVisibility(double Now, TFunctionRef<bool(int32)> IsCellInPVS);
 	const TArray<FACEConfirmation>& GetConfirmations() const { return Confirmations; }
@@ -1084,7 +1086,8 @@ private:
 	void DrainOutOfOrderS2C(double FrameStartedAt = 0.0);
 	double NetworkDispatchAge(double Now) const;
 	double NetworkPumpBudgetSeconds(bool bSocketBacklog) const;
-	void SendPacketFeedback(double Now);
+	void SendPacketFeedback(double Now, bool bLowData = false);
+	void TickEcho(float DeltaSeconds, double Now, bool bLowData);
 	void ProcessReceivedFragment(const FReceivedFragment& Fragment, double ReceivedAt = FPlatformTime::Seconds());
 	void ResetReceivedMessages();
 	void RemovePartialMessage(uint64 BlobId);
@@ -1122,6 +1125,9 @@ private:
 	uint64 NextServerPopupId = 0;
 	double LastServerPacketAt = 0.0;
 	double LastServerDatagramAt = 0.0, LastValidControlAt = 0.0, LastTransportTickAt = 0.0;
+	struct FBackgroundHeartbeat;
+	TUniquePtr<FBackgroundHeartbeat> BackgroundHeartbeat;
+	double MobileResumeGraceUntil = 0.0;
 	double LastReceivePortKeepaliveAt = 0.0;
 	// Mobile networks can expire the inbound UDP mapping after only 60 seconds.
 	double ReceivePortKeepaliveInterval = PLATFORM_ANDROID ? 20.0 : 110.0;
@@ -1129,6 +1135,8 @@ private:
 	void MaintainReceivePort(double Now);
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FACEReceiveKeepaliveTest;
+	friend class FACEMobileSessionResumeTest;
+	friend class FACEMobileLowDataTest;
 #endif
 	double LoginRequestAt = 0.0;
 	double PacketTimeOrigin = 0.0;
@@ -1178,6 +1186,7 @@ private:
 	uint32 LastReceivedPacketSequence = 1;
 	uint32 HighestServerSequence = 1, LastPeerAck = 1;
 	double LastPacketFeedbackAt = 0.0, LastGapLogAt = 0.0;
+	uint32 LastAcknowledgedServerSequence = 0;
 	uint32 GapRequests = 0, RetransmitsSent = 0, RetransmitsUnavailable = 0;
 	TMap<uint32, FCachedC2SPacket> CachedC2SPackets;
 	TMap<uint32, FPendingS2CPacket> OutOfOrderS2CPackets;

@@ -3,7 +3,15 @@
 Android phone and tablet development target. This is separate from the Quest app:
 `com.acecommunity.acunreal.mobile`, landscape, ARM64, Android 10+. The phone build
 includes Vulkan 1.1 and OpenGL ES 3.2 renderers and both ASTC and ETC2 textures.
-Unreal selects the renderer using the phone's GPU and driver profile.
+Unreal selects the renderer using the phone's GPU and driver profile. The phone
+build disables background Vulkan pipeline precaching and uses ordinary OpenGL
+staging buffers. These defaults apply on first launch across phone models.
+On Android 11 and later, if Android records a native crash during Vulkan startup,
+the next normal launch tries OpenGL on devices that report ES 3.2 or newer.
+Subsequent launches keep that fallback for the same app installation, OS and
+driver. An APK or driver update gets a fresh selection. If the supported paths
+have already failed, the launcher offers a retry and directions to Startup report.
+On Android 10, players can long-press the icon and select **Start with OpenGL**.
 Compatibility and performance still require testing on physical devices. No
 Google Play publication is configured. From v142, the website offers a separate
 phone/tablet preview APK, and in-game updates use the Android artifact rather
@@ -102,18 +110,21 @@ for installing these files; a future store build needs a platform file importer.
 - Menu → Combat settings changes height, power/accuracy, auto repeat, and auto target.
 - Menu → Edit control layout lets you drag, resize, rebind, and hide buttons. Touch settings
   adds buttons, restores hidden buttons, mirrors the layout, and adjusts camera sensitivity
-  and opacity. Layouts persist locally. Reserved menu space and overlapping controls are blocked.
+  and opacity. Drag from anywhere on a control to place it, including on top of another
+  control. Use **Choose item** and tap a destination to recover a covered item. Vitals,
+  navigation buttons, status readouts, pinned chat, plugin shortcuts, and plugin panels
+  can each be moved. Layouts persist locally. Android Back opens the menu from gameplay.
 - Actions can use any of the 18 item shortcut slots or the first 12 slots of the active spell bank.
 - The D-pad's transparent corners remain available for camera gestures.
   Mode uses retail peace/combat artwork; item and spell buttons follow their current bindings.
-  The footer shows the selected attack spell, and its reserved space cannot be covered by controls.
+  The footer shows the selected attack spell and can be moved in the layout editor.
 - Icons retain their native proportions. Resizing scales the artwork, labels, padding,
   corner radii, and borders together. D-pad keys have equal frames and gaps; turn keys
   remain square at every size. Short labels fit within their reserved text area.
 - Plugins opens the installed plugin browser. Enabled plugins also appear in a scrollable
   left rail with their own icons. Waypoint readouts, ledgers, UCM Micro, Action Deck, and
-  companion readouts can remain visible in a horizontally scrollable HUD area. Its space
-  is reserved above movement/action controls; each panel title opens its full settings.
+  companion readouts can remain visible in a horizontally scrollable HUD area. Drag an individual panel in the layout editor
+  to place it elsewhere. Tap its title during play to open its full settings.
   Touch settings and each plugin page offer a separate Show/Hide on screen option.
 - Chat can use the full-screen phone panel or a pinned transcript with an inline message
   field. Pin/Unpin in Chat or change the mode in Touch settings. Typing cancels held movement;
@@ -128,6 +139,14 @@ for installing these files; a future store build needs a platform file importer.
 - Books and server confirmations open readable touch dialogs, including accept/decline actions.
 - Menus block world touches and release held movement/attacks. Backgrounding, capture loss,
   rotation/resizing, logout, and portal transitions also clear input.
+- Tap **Low data** in the in-game **Menu** or the launcher's **Updates** page to cycle through
+  **Off** (default), **Cellular**, and **Always**. Cellular returns to normal traffic on Wi-Fi
+  or Ethernet. Use Always for a metered hotspot. Low data spaces out idle acknowledgments
+  and ping samples, defers automatic game downloads, and shows saved plugin listings until
+  you tap **Refresh**. Movement, combat, chat, and world updates keep their normal timing.
+- Switching to another app keeps your current character session open while Android allows
+  network traffic. Returning to the game processes waiting world updates. If Android closes
+  the game or the server ends the session, you may need to log in again.
 - Character creation uses the retail DAT model, validation, appearance rendering, and protocol.
 
 The mobile HUD replaces floating desktop windows while active. Its safe-area layout

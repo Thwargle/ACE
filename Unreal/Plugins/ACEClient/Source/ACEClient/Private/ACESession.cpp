@@ -22,6 +22,9 @@
 #include "AddressInfoTypes.h"
 #include "Common/UdpSocketBuilder.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/Event.h"
+#include "HAL/Thread.h"
+#include "Mobile/ACEMobileSettings.h"
 #include "Misc/ScopeExit.h"
 
 static TAutoConsoleVariable<float> CVarNetworkPumpMs(TEXT("ace.Network.PumpBudgetMs"),.5f,
@@ -34,6 +37,99 @@ static TAutoConsoleVariable<float> CVarNetworkCatchUpMs(TEXT("ace.Network.CatchU
 namespace
 {
 	constexpr double RetailReceiveTimeout = 140.0;
+	constexpr double MobileResumeReplyWindow = 8.0;
+	constexpr float LowDataEchoInterval = 12.f;
+
+	uint16 PacketIntervalSince(double Origin, double Now)
+	{
+		if (Origin <= 0.0) return 0;
+		return static_cast<uint16>(static_cast<uint64>(FMath::Max(0.0, Now - Origin) * 2.0) & 0xFFFFu);
+	}
+
+	void WritePacketHeader(uint8* Bytes, uint32 Sequence, EACEPacketHeaderFlags Flags,
+		uint32 Checksum, uint16 Id, uint16 Time, uint16 Size, uint16 Iteration)
+	{
+		auto Write16 = [Bytes](int32 Offset, uint16 Value)
+		{
+			Bytes[Offset] = uint8(Value);
+			Bytes[Offset + 1] = uint8(Value >> 8);
+		};
+		auto Write32 = [&Write16](int32 Offset, uint32 Value)
+		{
+			Write16(Offset, uint16(Value));
+			Write16(Offset + 2, uint16(Value >> 16));
+		};
+		Write32(0, Sequence);
+		Write32(4, static_cast<uint32>(Flags));
+		Write32(8, Checksum);
+		Write16(12, Id);
+		Write16(14, Time);
+		Write16(16, Size);
+		Write16(18, Iteration);
+	}
+}
+
+// Android pauses the game thread while another activity is in front. Keep the
+// two existing UDP mappings alive, using only immutable transport state. The
+// game thread retains ownership of incoming packets, ISAAC and world objects.
+struct FACESession::FBackgroundHeartbeat
+{
+	FEventRef Stop{EEventMode::ManualReset};
+	FThread Thread;
+
+	explicit FBackgroundHeartbeat(const FACESession& Session)
+		: Thread(TEXT("ACE mobile session heartbeat"),
+			[this, Primary = Session.SocketC2S, Receive = Session.SocketS2C,
+			 PrimaryAddr = Session.ServerC2SAddr, ReceiveAddr = Session.ServerS2CAddr,
+			 Sequence = Session.NextPacketSequence - 1, Receipt = Session.LastReceivedPacketSequence,
+			 Id = Session.ClientId, Origin = Session.PacketTimeOrigin]()
+			{
+				FACEBinaryWriter AckBody, NopBody;
+				AckBody.WriteUInt32(Receipt);
+				NopBody.WriteUInt32(1);
+				NopBody.WriteUInt32(0);
+				auto Send = [](FSocket* Socket, const FInternetAddr& Address, EACEPacketHeaderFlags Flags,
+					uint32 Seq, uint16 HeaderId, uint16 Time, uint16 Iteration, const TArray<uint8>& Body)
+				{
+					uint8 Packet[PacketHeaderSize + 8];
+					check(Body.Num() <= 8);
+					const uint16 Size = static_cast<uint16>(Body.Num());
+					const uint32 CRC = HeaderHash32(Seq, Flags, HeaderId, Time, Size, Iteration) + FACEHash32::Calculate(Body);
+					WritePacketHeader(Packet, Seq, Flags, CRC, HeaderId, Time, Size, Iteration);
+					FMemory::Memcpy(Packet + PacketHeaderSize, Body.GetData(), Size);
+					int32 Sent = 0;
+					Socket->SendTo(Packet, PacketHeaderSize + Size, Sent, Address);
+				};
+				do
+				{
+					Send(Primary, *PrimaryAddr, EACEPacketHeaderFlags::AckSequence, Sequence, Id,
+						PacketIntervalSince(Origin, FPlatformTime::Seconds()), 1, AckBody.GetData());
+					Send(Receive, *ReceiveAddr, EACEPacketHeaderFlags::CICMDCommand, 0, 0, 0, 0, NopBody.GetData());
+				} while (!Stop->Wait(15000));
+			}, 0, TPri_BelowNormal)
+	{}
+
+	~FBackgroundHeartbeat()
+	{
+		Stop->Trigger();
+		Thread.Join();
+	}
+};
+
+void FACESession::EnterMobileBackground()
+{
+	if (BackgroundHeartbeat || State < EACESessionState::CharacterSelect || State > EACESessionState::InWorld
+		|| bLogOffPending || bRecoverLostConnection || !IssacClient || !SocketC2S || !SocketS2C
+		|| !ServerC2SAddr.IsValid() || !ServerS2CAddr.IsValid()) return;
+	BackgroundHeartbeat = MakeUnique<FBackgroundHeartbeat>(*this);
+}
+
+void FACESession::ResumeMobileSession()
+{
+	if (!BackgroundHeartbeat) return;
+	BackgroundHeartbeat.Reset();
+	MobileResumeGraceUntil = FPlatformTime::Seconds() + MobileResumeReplyWindow;
+	EchoTimer = LowDataEchoInterval; // Probe on the first foreground tick in either mode.
 }
 
 FACESession::FACESession() = default;
@@ -94,6 +190,8 @@ bool FACESession::Connect(const FACELoginCredentials& Credentials)
 
 void FACESession::Disconnect()
 {
+	BackgroundHeartbeat.Reset(); // Join before closing either socket.
+	MobileResumeGraceUntil = 0.0;
 	ResetBookEditing();
 	Book = FACEBookInfo();
 	PendingBookPage = INDEX_NONE;
@@ -232,6 +330,7 @@ void FACESession::Disconnect()
 	RejectedS2CPackets.Reset();
 	HighestServerSequence = LastPeerAck = 1;
 	LastPacketFeedbackAt = LastGapLogAt = 0.0;
+	LastAcknowledgedServerSequence = 0;
 	GapRequests = RetransmitsSent = RetransmitsUnavailable = 0;
 	EchoTimer = 0.f;
 	ConnectResponseRetryTimer = 0.f;
@@ -258,6 +357,8 @@ void FACESession::SendDisconnectPacket()
 
 void FACESession::RequestLogOff()
 {
+	BackgroundHeartbeat.Reset();
+	MobileResumeGraceUntil = 0.0;
 	if (State == EACESessionState::Disconnected || State == EACESessionState::Failed)
 	{
 		return;
@@ -488,6 +589,7 @@ bool FACESession::HasConnectionTimedOut(double Now) const
 void FACESession::Tick(float DeltaSeconds)
 {
 	ACE_PROFILE_SCOPE(Network);
+	if (BackgroundHeartbeat) return;
 	CheckBookWriteTimeout();
 	for(auto It=PendingInventoryTransfers.CreateIterator();It;++It)
 		if(State!=EACESessionState::InWorld||FPlatformTime::Seconds()>=It.Value())It.RemoveCurrent();
@@ -502,25 +604,19 @@ void FACESession::Tick(float DeltaSeconds)
 		EmitChatMessage(TEXT("Equipment change timed out. Please try again."), TEXT(""), ACEChatMessageType::TransientInfo);
 	}
 
-	if (PendingCharacterMutation && FPlatformTime::Seconds() - CharacterMutationSentAt > 20.0)
-	{
-		// Refresh the authoritative roster after a lost reply. Never retry a
-		// destructive slot-based action against a potentially changed list.
-		const FACELoginCredentials RetryCredentials = Creds;
-		Connect(RetryCredentials);
-		return;
-	}
 	// Retail SharedNet::UseTime polls before ClientNet::ProcessConnection tests silence.
-	// Android retains fast reconnection after the app or headset stops ticking.
+	// Quest retains its fast reconnect after headset sleep. Switching phone
+	// apps leaves the session intact and gives queued server traffic priority.
 	const double TickStarted = FPlatformTime::Seconds();
 	const bool Established = State >= EACESessionState::CharacterSelect && State <= EACESessionState::InWorld;
-	const bool Suspended = PLATFORM_ANDROID && Established && LastTransportTickAt > 0.0 && TickStarted - LastTransportTickAt > 20.0;
+	const bool Suspended = PLATFORM_ANDROID && Established && LastTransportTickAt > 0.0
+		&& TickStarted - LastTransportTickAt > 20.0 && !UACEMobileSettings::IsEnabled();
 	const bool PumpWasPaused = LastTransportTickAt > 0.0 && TickStarted - LastTransportTickAt >= RetailReceiveTimeout;
 	LastTransportTickAt = TickStarted;
 	if (!Suspended && !bRecoverLostConnection && State != EACESessionState::Disconnected && State != EACESessionState::Failed)
 		PollSockets();
 	const double Now = FPlatformTime::Seconds();
-	if (Suspended || bRecoverLostConnection || (!PumpWasPaused && HasConnectionTimedOut(Now)))
+	if (Suspended || bRecoverLostConnection || (!PumpWasPaused && Now >= MobileResumeGraceUntil && HasConnectionTimedOut(Now)))
 	{
 		const FACELoginCredentials RetryCredentials = Creds;
 		Log(FString::Printf(TEXT("Connection lost (%s): authenticated silence=%.1fs, valid control silence=%.1fs, datagram silence=%.1fs, receive-port keepalive age=%.1fs, server contiguous=%u highest=%u, incoming receipts=%d requested=%d, next client sequence=%u, peer ACK=%u, outgoing resend cache=%d, gap requests=%u, retransmits sent=%u unavailable=%u. Reconnecting to character selection."),
@@ -536,6 +632,15 @@ void FACESession::Tick(float DeltaSeconds)
 	}
 	if (State == EACESessionState::Disconnected || State == EACESessionState::Failed)
 	{
+		return;
+	}
+
+	if (PendingCharacterMutation && Now >= MobileResumeGraceUntil && Now - CharacterMutationSentAt > 20.0)
+	{
+		// Poll first so a roster reply queued during an app switch wins. On
+		// timeout refresh the roster without replaying a slot-based action.
+		const FACELoginCredentials RetryCredentials = Creds;
+		Connect(RetryCredentials);
 		return;
 	}
 
@@ -579,7 +684,8 @@ void FACESession::Tick(float DeltaSeconds)
 		SetState(EACESessionState::Failed);
 		return;
 	}
-	if (IssacClient) SendPacketFeedback(Now);
+	const bool bLowData = UACEMobileSettings::IsLowDataActive();
+	if (IssacClient) SendPacketFeedback(Now, bLowData);
 
 	if (State == EACESessionState::AwaitCharacterList)
 	{
@@ -606,8 +712,14 @@ void FACESession::Tick(float DeltaSeconds)
 		}
 	}
 
+	TickEcho(DeltaSeconds, Now, bLowData);
+	TickPositionReporting(DeltaSeconds);
+}
+
+void FACESession::TickEcho(float DeltaSeconds, double Now, bool bLowData)
+{
 	EchoTimer += DeltaSeconds;
-	if (State >= EACESessionState::CharacterSelect && EchoTimer >= 3.f)
+	if (State >= EACESessionState::CharacterSelect && EchoTimer >= (bLowData ? LowDataEchoInterval : 3.f))
 	{
 		// ClientFlowQueue sends TimeSync and EchoRequest every six half-second intervals.
 		FACEBinaryWriter Body;
@@ -618,8 +730,6 @@ void FACESession::Tick(float DeltaSeconds)
 			Body.GetData(), {}, false, true, ClientId);
 		EchoTimer = 0.f;
 	}
-
-	TickPositionReporting(DeltaSeconds);
 }
 
 bool FACESession::HasPositionReportChanged() const
@@ -1121,7 +1231,7 @@ void FACESession::ProcessOrderedS2CPacket(uint32 Sequence, EACEPacketHeaderFlags
 	for (const FReceivedFragment& Fragment : Fragments) ProcessReceivedFragment(Fragment, ReceivedAt);
 }
 
-void FACESession::SendPacketFeedback(double Now)
+void FACESession::SendPacketFeedback(double Now, bool bLowData)
 {
 	// SharedNet::EnqueuePak and EnqueueNaks use one timestamp. A lost ACK
 	// must be sent again even if the gameplay stream is idle.
@@ -1129,10 +1239,14 @@ void FACESession::SendPacketFeedback(double Now)
 	const uint32 Receipts = uint32(OutOfOrderS2CPackets.Num() + RejectedS2CPackets.Num());
 	if (HighestServerSequence - LastReceivedPacketSequence == Receipts)
 	{
-		if (Elapsed < 2.0) return;
+		// Only space out repeats of an identical ACK on a quiet connection.
+		// Fresh receipts and gap recovery retain their normal deadlines.
+		const bool bRepeatAck = LastAcknowledgedServerSequence == HighestServerSequence;
+		if (Elapsed < (bLowData && bRepeatAck ? 8.0 : 2.0)) return;
 		FACEBinaryWriter Body;
 		Body.WriteUInt32(HighestServerSequence);
 		SendRawPacket(EACEPacketHeaderFlags::AckSequence, Body.GetData(), {}, false, false, ClientId);
+		LastAcknowledgedServerSequence = HighestServerSequence;
 	}
 	else
 	{
@@ -1410,27 +1524,9 @@ void FACESession::CacheOutboundPacket(uint32 Sequence, EACEPacketHeaderFlags Fla
 
 uint32 FACESession::HeaderHash32(uint32 Sequence, EACEPacketHeaderFlags Flags, uint16 Id, uint16 Time, uint16 Size, uint16 Iteration)
 {
-	uint8 Buf[20];
-	auto Write32 = [&](int32 Off, uint32 V)
-	{
-		Buf[Off] = V & 0xFF;
-		Buf[Off + 1] = (V >> 8) & 0xFF;
-		Buf[Off + 2] = (V >> 16) & 0xFF;
-		Buf[Off + 3] = (V >> 24) & 0xFF;
-	};
-	auto Write16 = [&](int32 Off, uint16 V)
-	{
-		Buf[Off] = V & 0xFF;
-		Buf[Off + 1] = (V >> 8) & 0xFF;
-	};
-	Write32(0, Sequence);
-	Write32(4, static_cast<uint32>(Flags));
-	Write32(8, HeaderChecksumMagic);
-	Write16(12, Id);
-	Write16(14, Time);
-	Write16(16, Size);
-	Write16(18, Iteration);
-	return FACEHash32::Calculate(Buf, 20);
+	uint8 Buf[PacketHeaderSize];
+	WritePacketHeader(Buf, Sequence, Flags, HeaderChecksumMagic, Id, Time, Size, Iteration);
+	return FACEHash32::Calculate(Buf, sizeof(Buf));
 }
 
 void FACESession::HandleConnectRequest(FACEBinaryReader& Body)
@@ -1528,9 +1624,7 @@ uint16 FACESession::PacketIntervalAt(double Now) const
 	// Retail FlowQueue advances interval_ once every 0.5 seconds. GDLE's
 	// speed-hack check compares this counter with elapsed wall time. CPU cycles
 	// are unrelated and can make ordinary bursts of item actions look accelerated.
-	if (PacketTimeOrigin <= 0.0) return 0;
-	const uint64 Intervals = static_cast<uint64>(FMath::Max(0.0, Now - PacketTimeOrigin) * 2.0);
-	return static_cast<uint16>(Intervals & 0xFFFFu);
+	return PacketIntervalSince(PacketTimeOrigin, Now);
 }
 
 void FACESession::SendRawPacket(
@@ -1610,25 +1704,7 @@ void FACESession::SendRawPacket(
 	const uint32 HHash = HeaderHash32(Sequence, Flags, HeaderId, Time, PayloadSize, Iteration);
 	const uint32 FinalChecksum = HHash + (PayloadHash ^ IsaacXor);
 
-	auto W32 = [&](int32 Off, uint32 V)
-	{
-		Packet[Off] = static_cast<uint8>(V & 0xFF);
-		Packet[Off + 1] = static_cast<uint8>((V >> 8) & 0xFF);
-		Packet[Off + 2] = static_cast<uint8>((V >> 16) & 0xFF);
-		Packet[Off + 3] = static_cast<uint8>((V >> 24) & 0xFF);
-	};
-	auto W16 = [&](int32 Off, uint16 V)
-	{
-		Packet[Off] = static_cast<uint8>(V & 0xFF);
-		Packet[Off + 1] = static_cast<uint8>((V >> 8) & 0xFF);
-	};
-	W32(0, Sequence);
-	W32(4, static_cast<uint32>(Flags));
-	W32(8, FinalChecksum);
-	W16(12, HeaderId);
-	W16(14, Time);
-	W16(16, PayloadSize);
-	W16(18, Iteration);
+	WritePacketHeader(Packet.GetData(), Sequence, Flags, FinalChecksum, HeaderId, Time, PayloadSize, Iteration);
 
 	// A disposable control must never overwrite the sequenced packet it refers to.
 	if (Sequence >= 2 && !bStandaloneFeedback)
