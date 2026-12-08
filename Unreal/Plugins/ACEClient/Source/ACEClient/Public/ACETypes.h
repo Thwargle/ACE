@@ -2006,9 +2006,9 @@ struct ACECLIENT_API FACEAllegianceMember
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") bool bOnline = false;
 	/** 0=monarch, 1=patron, 2=self, 3=vassal */
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 Role = 0;
-	/** Unpassed XP this member is holding, and XP already passed up. */
-	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 CPCached = 0;
-	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 CPTithed = 0;
+	/** The server sends both XP counters as unsigned 32-bit values. */
+	UPROPERTY(BlueprintReadOnly, Category = "ACE") int64 CPCached = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "ACE") int64 CPTithed = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 Loyalty = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 Leadership = 0;
 };
@@ -2032,8 +2032,8 @@ struct ACECLIENT_API FACEAllegianceInfo
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") FACEAllegianceMember Patron;
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") FACEAllegianceMember Self;
 	/** Own unpassed / passed allegiance XP, shown on the allegiance page footer. */
-	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 SelfCPCached = 0;
-	UPROPERTY(BlueprintReadOnly, Category = "ACE") int32 SelfCPTithed = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "ACE") int64 SelfCPCached = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "ACE") int64 SelfCPTithed = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "ACE") TArray<FACEAllegianceMember> Vassals;
 };
 

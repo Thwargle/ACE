@@ -45,7 +45,7 @@ function Resolve-QuestSkySource {
     $file = Get-Item -LiteralPath $Path -ErrorAction Stop
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($file.FullName))
     try {
-        if ($file.Extension -ieq '.sky' -and $file.Length -ge 12 -and $file.Length -le (40MB + 512 * 8 + 12)) {
+        if ($file.Extension -ieq '.sky' -and $file.Length -ge 12 -and $file.Length -le (40MB + 640 * 8 + 12)) {
             if ($reader.ReadUInt32() -in @(0x314b534c, 0x324b534c, 0x334b534c, 0x344b534c, 0x354b534c, 0x364b534c, 0x374b534c, 0x384b534c, 0x394b534c)) { return $file.FullName }
         } elseif ($file.Name -ieq 'portal.dat' -and $file.Length -ge 380) {
             $reader.BaseStream.Position = 300
@@ -56,7 +56,7 @@ function Resolve-QuestSkySource {
             if ($magic -eq 0x5442 -and $length -eq $file.Length -and $type -eq 1 -and
                 $sector -ge 256 -and $sector -le 65536 -and ($sector -band ($sector-1)) -eq 0) { return $file.FullName }
         }
-        throw "Choose AC2 Legions portal.dat or an imported Legions.sky. Unrecognized file: $($file.Name)"
+        throw "Choose AC2 portal.dat or an imported Legions.sky. Unrecognized file: $($file.Name)"
     } finally { $reader.Dispose() }
 }
 

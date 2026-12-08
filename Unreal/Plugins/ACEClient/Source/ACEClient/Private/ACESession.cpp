@@ -38,6 +38,7 @@ namespace
 {
 	constexpr double RetailReceiveTimeout = 140.0;
 	constexpr double MobileResumeReplyWindow = 8.0;
+	constexpr double LogOffRetryInterval = 2.0;
 	constexpr float LowDataEchoInterval = 12.f;
 
 	uint16 PacketIntervalSince(double Origin, double Now)
@@ -119,7 +120,7 @@ struct FACESession::FBackgroundHeartbeat
 void FACESession::EnterMobileBackground()
 {
 	if (BackgroundHeartbeat || State < EACESessionState::CharacterSelect || State > EACESessionState::InWorld
-		|| bLogOffPending || bRecoverLostConnection || !IssacClient || !SocketC2S || !SocketS2C
+		|| bRecoverLostConnection || !IssacClient || !SocketC2S || !SocketS2C
 		|| !ServerC2SAddr.IsValid() || !ServerS2CAddr.IsValid()) return;
 	BackgroundHeartbeat = MakeUnique<FBackgroundHeartbeat>(*this);
 }
@@ -128,7 +129,12 @@ void FACESession::ResumeMobileSession()
 {
 	if (!BackgroundHeartbeat) return;
 	BackgroundHeartbeat.Reset();
-	MobileResumeGraceUntil = FPlatformTime::Seconds() + MobileResumeReplyWindow;
+	const double Now = FPlatformTime::Seconds();
+	MobileResumeGraceUntil = Now + MobileResumeReplyWindow;
+	if (bLogOffPending)
+		LogOffDeadline = FMath::Max(LogOffDeadline, MobileResumeGraceUntil);
+	UE_LOG(LogTemp, Log, TEXT("[ACE] Mobile session resumed (network tick gap=%.1fs, logout pending=%d)"),
+		LastTransportTickAt > 0. ? Now - LastTransportTickAt : 0., bLogOffPending);
 	EchoTimer = LowDataEchoInterval; // Probe on the first foreground tick in either mode.
 }
 
@@ -188,6 +194,14 @@ bool FACESession::Connect(const FACELoginCredentials& Credentials)
 	return true;
 }
 
+void FACESession::ReconnectToCharacterSelect()
+{
+	const bool bLeavingCharacter = bLogOffPending;
+	const FACELoginCredentials RetryCredentials = Creds;
+	if (Connect(RetryCredentials))
+		bCanRetryLogoutLogin = bLeavingCharacter;
+}
+
 void FACESession::Disconnect()
 {
 	BackgroundHeartbeat.Reset(); // Join before closing either socket.
@@ -207,6 +221,8 @@ void FACESession::Disconnect()
 	LastServerPacketAt = 0.0;
 	LastServerDatagramAt = LastReceivePortKeepaliveAt = LastValidControlAt = LastTransportTickAt = 0.0;
 	LoginRequestAt = 0.0;
+	bCanRetryLogoutLogin = false;
+	LogoutLoginRetryAt = 0.;
 	bRecoverLostConnection = false;
 	PreHandshakeDatagrams.Reset();
 	ConnectionError.Reset();
@@ -227,8 +243,7 @@ void FACESession::Disconnect()
 	PortalYearTicksAtConnect = PortalYearTicksRealtime = 0.0;
 	bLogOffPending = false;
 	LogOffPortalStartTime = 0.;
-	LogOffTimeout = 0.f;
-	LogOffRetransmitTimer = 0.f;
+	LogOffDeadline = NextLogOffRetryAt = 0.;
 	CloseSockets();
 	PacketTimeOrigin = 0.0;
 	IssacClient.Reset();
@@ -357,8 +372,6 @@ void FACESession::SendDisconnectPacket()
 
 void FACESession::RequestLogOff()
 {
-	BackgroundHeartbeat.Reset();
-	MobileResumeGraceUntil = 0.0;
 	if (State == EACESessionState::Disconnected || State == EACESessionState::Failed)
 	{
 		return;
@@ -370,6 +383,8 @@ void FACESession::RequestLogOff()
 		{
 			return;
 		}
+		// Input can reach the game thread before the foreground callback.
+		ResumeMobileSession();
 		// Leave combat before logout so the server action queue is not blocked on stance.
 		if (State == EACESessionState::InWorld && PlayerVitals.CombatMode != static_cast<int32>(ACECombatMode::NonCombat))
 		{
@@ -382,9 +397,10 @@ void FACESession::RequestLogOff()
 		// drives the character motion; the client drives the portal viewport.
 		const auto* Self = WorldObjects.Find(PlayerGuid);
 		const bool bPK = Self ? Self->IsPkOrPkLite() : ACEPlayerKillerStatus::BlocksPlayers(PlayerVitals.PlayerKillerStatus);
-		LogOffPortalStartTime = FPlatformTime::Seconds() + 3. + (bPK ? 20. : 0.);
-		LogOffTimeout = 45.f; // logout anim + landblock remove + 6s SendFinalLogOffMessages
-		LogOffRetransmitTimer = 0.f;
+		const double Now = FPlatformTime::Seconds();
+		LogOffPortalStartTime = Now + 3. + (bPK ? 20. : 0.);
+		LogOffDeadline = Now + 45.; // logout anim + landblock remove + 6s SendFinalLogOffMessages
+		NextLogOffRetryAt = Now + LogOffRetryInterval;
 		SendCharacterLogOff();
 		return;
 	}
@@ -613,12 +629,16 @@ void FACESession::Tick(float DeltaSeconds)
 		&& TickStarted - LastTransportTickAt > 20.0 && !UACEMobileSettings::IsEnabled();
 	const bool PumpWasPaused = LastTransportTickAt > 0.0 && TickStarted - LastTransportTickAt >= RetailReceiveTimeout;
 	LastTransportTickAt = TickStarted;
-	if (!Suspended && !bRecoverLostConnection && State != EACESessionState::Disconnected && State != EACESessionState::Failed)
+	if (!Suspended && !bRecoverLostConnection && LogoutLoginRetryAt == 0. && State != EACESessionState::Disconnected && State != EACESessionState::Failed)
 		PollSockets();
 	const double Now = FPlatformTime::Seconds();
+	if (LogoutLoginRetryAt > 0.)
+	{
+		if (Now >= LogoutLoginRetryAt) ReconnectToCharacterSelect();
+		return;
+	}
 	if (Suspended || bRecoverLostConnection || (!PumpWasPaused && Now >= MobileResumeGraceUntil && HasConnectionTimedOut(Now)))
 	{
-		const FACELoginCredentials RetryCredentials = Creds;
 		Log(FString::Printf(TEXT("Connection lost (%s): authenticated silence=%.1fs, valid control silence=%.1fs, datagram silence=%.1fs, receive-port keepalive age=%.1fs, server contiguous=%u highest=%u, incoming receipts=%d requested=%d, next client sequence=%u, peer ACK=%u, outgoing resend cache=%d, gap requests=%u, retransmits sent=%u unavailable=%u. Reconnecting to character selection."),
 			bRecoverLostConnection ? *ConnectionError : Suspended ? TEXT("application suspended") : TEXT("receive timeout"),
 			LastServerPacketAt > 0 ? Now-LastServerPacketAt : -1.0,
@@ -627,7 +647,7 @@ void FACESession::Tick(float DeltaSeconds)
 			LastReceivePortKeepaliveAt > 0 ? Now-LastReceivePortKeepaliveAt : -1.0,
 			LastReceivedPacketSequence, HighestServerSequence, OutOfOrderS2CPackets.Num(), RequestedS2CPackets.Num(),
 			NextPacketSequence, LastPeerAck, CachedC2SPackets.Num(), GapRequests, RetransmitsSent, RetransmitsUnavailable));
-		Connect(RetryCredentials);
+		ReconnectToCharacterSelect();
 		return;
 	}
 	if (State == EACESessionState::Disconnected || State == EACESessionState::Failed)
@@ -639,8 +659,7 @@ void FACESession::Tick(float DeltaSeconds)
 	{
 		// Poll first so a roster reply queued during an app switch wins. On
 		// timeout refresh the roster without replaying a slot-based action.
-		const FACELoginCredentials RetryCredentials = Creds;
-		Connect(RetryCredentials);
+		ReconnectToCharacterSelect();
 		return;
 	}
 
@@ -655,19 +674,18 @@ void FACESession::Tick(float DeltaSeconds)
 
 	if (bLogOffPending)
 	{
-		LogOffTimeout -= DeltaSeconds;
-		LogOffRetransmitTimer += DeltaSeconds;
-		// UDP: retransmit CharacterLogOff every 2s while waiting for CharacterList.
-		if (LogOffRetransmitTimer >= 2.f)
+		// Measure from the request. A foreground frame can include time spent in another app.
+		if (Now >= LogOffDeadline)
+		{
+			Log(FString::Printf(TEXT("Character list timed out after logout (server logoff acknowledged=%d). Reconnecting to character selection."),
+				NextLogOffRetryAt == 0.));
+			ReconnectToCharacterSelect();
+			return;
+		}
+		if (NextLogOffRetryAt > 0. && Now >= NextLogOffRetryAt)
 		{
 			SendCharacterLogOff();
-			LogOffRetransmitTimer = 0.f;
-		}
-		if (LogOffTimeout <= 0.f)
-		{
-			Log(TEXT("CharacterLogOff timed out waiting for CharacterList — sending Disconnect"));
-			Disconnect();
-			return;
+			NextLogOffRetryAt = Now + LogOffRetryInterval;
 		}
 	}
 
@@ -1288,7 +1306,7 @@ void FACESession::DrainOutOfOrderS2C(double FrameStartedAt)
 	{
 		// Always permit one atomic packet, then yield the rest to later frames.
 		if (Packets > 0 && Budget > 0 && FPlatformTime::Seconds() >= Deadline) break;
-		if (State == EACESessionState::Failed) break;
+		if (State == EACESessionState::Failed || LogoutLoginRetryAt > 0.) break;
 		// Alternate packet and ordered-event work so neither starves the other.
 		if (!ReadyGameEventOwners.IsEmpty() && ((Packets & 1) || PendingS2CDispatch.IsEmpty()))
 		{
@@ -1811,12 +1829,23 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 		break;
 	case ACEOpcode::CharacterLogOff:
 		// Server ack after FinalizeLogout — CharacterList follows shortly.
+		if (bLogOffPending) NextLogOffRetryAt = 0.;
 		Log(TEXT("CharacterLogOff (server)"));
 		break;
 	case ACEOpcode::CharacterError:
 	{
 		if (Reader.Remaining() < 4) break;
 		const uint32 ErrorCode = Reader.ReadUInt32();
+		if (ErrorCode == 1 && State == EACESessionState::AwaitCharacterList && bCanRetryLogoutLogin)
+		{
+			// ACE rejects the new login while retiring the previous account session
+			// (SessionTerminationDetails allows two seconds). Retry this race once.
+			bCanRetryLogoutLogin = false;
+			LogoutLoginRetryAt = FPlatformTime::Seconds() + 3.;
+			SetState(EACESessionState::Connecting);
+			Log(TEXT("Previous logout session is still closing. Retrying character selection in three seconds."));
+			break;
+		}
 		if (State == EACESessionState::CharacterSelect && PendingCharacterMutation)
 		{
 			CharacterManagementError = FString::Printf(TEXT("The server could not %s this character (error %u)."),
@@ -2055,6 +2084,8 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 
 void FACESession::HandleCharacterList(FACEBinaryReader& Reader)
 {
+	bCanRetryLogoutLogin = false;
+	LogoutLoginRetryAt = 0.;
 	const bool bReturningFromWorld =
 		bLogOffPending
 		|| State == EACESessionState::InWorld
@@ -2083,8 +2114,7 @@ void FACESession::HandleCharacterList(FACEBinaryReader& Reader)
 		ClearWorldState();
 		bLogOffPending = false;
 		LogOffPortalStartTime = 0.;
-		LogOffTimeout = 0.f;
-		LogOffRetransmitTimer = 0.f;
+		LogOffDeadline = NextLogOffRetryAt = 0.;
 		Log(TEXT("Logged off — returned to character select"));
 	}
 

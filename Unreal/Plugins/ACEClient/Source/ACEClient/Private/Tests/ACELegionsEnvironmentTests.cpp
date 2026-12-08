@@ -74,6 +74,67 @@ bool FACELegionsTreeFitTest::RunTest(const FString&)
 	return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAlternateArchiveTest, "ACE.Graphics.LegionsArtwork.ArchiveVariants",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FACEAlternateArchiveTest::RunTest(const FString&)
+{
+	using namespace ACELegionsSky;
+	FString Paths;
+	if (!FParse::Value(FCommandLine::Get(), TEXT("AC2AlternateDats="), Paths))
+	{
+		AddInfo(TEXT("Supply -AC2AlternateDats with AC2 archive folders separated by |."));
+		return true;
+	}
+	TArray<FString> Folders;
+	Paths.ParseIntoArray(Folders, TEXT("|"));
+	const FString Pack = FPaths::ProjectSavedDir() / TEXT("Automation/LegionsArtwork/Alternate.sky");
+	FString ReferencePack;
+	FEnvironment Reference;
+	if (FParse::Value(FCommandLine::Get(), TEXT("AC2LegacyPack="), ReferencePack) &&
+	    !TestTrue(TEXT("Read reference artwork from the previous Legions import"), LoadEnvironment(ReferencePack, Ground | Trees, Reference, false))) return false;
+	for (const FString& Folder : Folders)
+	{
+		FString Error;
+		FBackdrop Sky;
+		FEnvironment Env;
+		if (!Import(Folder / TEXT("portal.dat"), Pack, Error) || !Load(Pack, Sky, Error))
+		{
+			AddError(Folder + TEXT(" - ") + Error);
+			continue;
+		}
+		TestFalse(Folder + TEXT(" has a dry schedule"), Sky.Keys.IsEmpty());
+		TestTrue(Folder + TEXT(" has sky geometry"), !Sky.Layers.IsEmpty() && !Sky.Images.IsEmpty());
+		TestEqual(Folder + TEXT(" pairs the two showers with matching sky geometry"), Sky.RainDays.Num(), 2);
+		TestTrue(Folder + TEXT(" reloads its outdoor artwork"), LoadEnvironment(Pack, AllEnvironment, Env));
+		TestTrue(Folder + TEXT(" resolves the meadow and its atlas"), !Env.Meadow.Rules.IsEmpty() && !Env.GrassCards.Mips.IsEmpty());
+		if (!Reference.Surfaces.IsEmpty())
+		{
+			for (uint32 Mesh : {0x060007d9u, 0x060007dcu})
+			{
+				const FTree* Expected = Reference.TreeModels.Find(Mesh);
+				const FTree* Actual = Env.TreeModels.Find(Mesh);
+				TestTrue(Folder + TEXT(" resolves the matching Yaraq tree geometry"), Actual && Expected &&
+					Actual->Vertices == Expected->Vertices && Actual->UVs == Expected->UVs);
+			}
+			for (uint32 Key : {0x40000b0fu, 0x400011acu})
+			{
+				auto Mip32 = [Key](const FEnvironment& Source)
+				{
+					const auto* Levels = Source.Surfaces.Find(Key);
+					return Levels ? Levels->FindByPredicate([](const auto& Mip) { return Mip.Width == 32 && Mip.Height == 32; }) : nullptr;
+				};
+				const auto* Expected = Mip32(Reference);
+				const auto* Actual = Mip32(Env);
+				TestTrue(FString::Printf(TEXT("%s uses the matching diffuse pixels for %08X"), *Folder, Key),
+					Expected && Actual && Actual->Pixels == Expected->Pixels);
+			}
+		}
+		AddInfo(FString::Printf(TEXT("%s: %d layers, %d rain schedules, %d ground surfaces, %d trees, grass atlas %dx%d"),
+			*Folder, Sky.Layers.Num(), Sky.RainDays.Num(), Env.Surfaces.Num(), Env.TreeModels.Num(), Env.GrassCards.Width, Env.GrassCards.Height));
+	}
+	return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACELegionsEnvironmentTest, "ACE.Graphics.LegionsArtwork.Import",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FACELegionsEnvironmentTest::RunTest(const FString&)
@@ -88,7 +149,33 @@ bool FACELegionsEnvironmentTest::RunTest(const FString&)
 	const FString Pack = FPaths::ProjectSavedDir() / TEXT("Automation/LegionsArtwork/Legions.sky");
 	FString Error;
 	if (!Import(Source, Pack, Error)) { AddError(Error); return false; }
+	if (FParse::Param(FCommandLine::Get(), TEXT("AC2LoadBenchmark")))
+	{
+		// Compare warm filesystem reads with fresh decoded objects on each iteration.
+		auto Measure = [&](const TCHAR* Name, auto LoadArtwork)
+		{
+			TArray<double> Samples;
+			for (int32 I = 0; I < 8; ++I)
+			{
+				const double Start = FPlatformTime::Seconds();
+				if (!TestTrue(Name, LoadArtwork())) return false;
+				if (I > 0) Samples.Add((FPlatformTime::Seconds() - Start) * 1000.);
+			}
+			Samples.Sort();
+			AddInfo(FString::Printf(TEXT("AC2 load %s: median %.2f ms (7 samples)"), Name, Samples[3]));
+			return true;
+		};
+		if (!Measure(TEXT("DAT import"), [&] { return Import(Source, Pack, Error); })) return false;
+		if (!Measure(TEXT("cached sky"), [&] { FBackdrop Sky; return Load(Pack, Sky, Error); })) return false;
+		for (const uint8 Mask : {uint8(Ground), uint8(Trees), uint8(AllEnvironment)})
+			if (!Measure(*FString::Printf(TEXT("cached environment mask %u"), Mask), [&] {
+				FEnvironment Loaded;
+				return LoadEnvironment(Pack, Mask, Loaded);
+			})) return false;
+	}
 	FEnvironment Env;
+	if (!TestTrue(TEXT("Load trees with meadow disabled"), LoadEnvironment(Pack, Trees, Env, false))) return false;
+	TestTrue(TEXT("Disabled meadow skips atlas and placement rules"), Env.GrassCards.Mips.IsEmpty() && Env.Meadow.Rules.IsEmpty());
 	uint64 Keys[4]{};
 	for (uint8 Mask = 0; Mask <= AllEnvironment; ++Mask)
 	{

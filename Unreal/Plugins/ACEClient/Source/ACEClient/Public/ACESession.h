@@ -1139,6 +1139,9 @@ private:
 	friend class FACEMobileLowDataTest;
 #endif
 	double LoginRequestAt = 0.0;
+	bool bCanRetryLogoutLogin = false;
+	double LogoutLoginRetryAt = 0.;
+	void ReconnectToCharacterSelect();
 	double PacketTimeOrigin = 0.0;
 	bool HasConnectionTimedOut(double Now) const;
 	bool bRecoverLostConnection = false;
@@ -1240,10 +1243,10 @@ private:
 	/** True after RequestLogOff until CharacterList returns us to character select. */
 	bool bLogOffPending = false;
 	double LogOffPortalStartTime = 0.;
-	/** Force Disconnect if the server never answers CharacterLogOff. */
-	float LogOffTimeout = 0.f;
-	/** Retransmit CharacterLogOff while waiting (UDP loss). */
-	float LogOffRetransmitTimer = 0.f;
+	/** Reconnect for a fresh roster if the current session never supplies one. */
+	double LogOffDeadline = 0.;
+	/** Next request retry, cleared when the server confirms character logoff. */
+	double NextLogOffRetryAt = 0.;
 
 	TArray<FACECharacterInfo> Characters;
 	int32 PreferredCharacterId = 0;

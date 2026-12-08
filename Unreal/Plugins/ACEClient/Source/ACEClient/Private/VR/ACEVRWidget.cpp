@@ -51,7 +51,7 @@ namespace
 					Importing = false;
 					Refresh();
 					Message = Success ? (HasEnvironment ? TEXT("Imported. Choose the artwork to use.") :
-						TEXT("Sky imported. Transfer a fresh Legions DAT to add outdoor artwork.")) : Error;
+						TEXT("Sky imported. This archive has no supported outdoor artwork.")) : Error;
 					if (Success)
 					{
 						ACERuntimeOptions::Apply();
@@ -280,16 +280,16 @@ TSharedRef<SWidget> UACEVRWidget::RebuildWidget()
 		Scroll->AddSlot()[Text(TAttribute<FText>::CreateLambda([]()
 		{
 			if (!QuestSky.Message.IsEmpty()) return FText::FromString(QuestSky.Message);
-			if (QuestSky.HasEnvironment && !QuestSky.HasGrassCards) return FText::FromString(TEXT("Import a fresh Legions DAT to add interactive grass."));
-			if (QuestSky.HasEnvironment && !QuestSky.HasBoulders) return FText::FromString(TEXT("Import a fresh Legions DAT to add boulder textures."));
+			if (QuestSky.HasEnvironment && !QuestSky.HasGrassCards) return FText::FromString(TEXT("This import has no interactive grass."));
+			if (QuestSky.HasEnvironment && !QuestSky.HasBoulders) return FText::FromString(TEXT("This import has no matching boulder textures."));
 #if PLATFORM_ANDROID
 			if (QuestSky.HasCache && !QuestSky.HasEnvironment && !QuestSky.HasSource)
-				return FText::FromString(TEXT("Transfer your Legions DAT again to add outdoor textures and trees."));
+				return FText::FromString(TEXT("This import contains sky artwork only."));
 			if (!QuestSky.HasCache && !QuestSky.HasSource)
 				return FText::FromString(TEXT("On your PC, run Install-AC2-Sky.cmd to transfer your sky."));
 #else
 			if (!QuestSky.HasEnvironment)
-				return FText::FromString(TEXT("Import your Legions DAT in Graphics Options."));
+				return FText::FromString(TEXT("Import your AC2 portal.dat in Graphics Options."));
 #endif
 			return FText::GetEmpty();
 		}), 18)];

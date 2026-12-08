@@ -532,7 +532,11 @@ void UACEMobileWidget::BuildPanel()
         if(auto* Host=GetGameInstance()->GetSubsystem<UACEPluginSubsystem>())
             Body->AddSlot().AutoHeight().Padding(4)[Host->MakePanel(Page.ToString().Mid(7))];
     }
-    else if(Page=="Confirm logout")Body->AddSlot().AutoHeight()[Button(TEXT("Return to character selection"),[this](){ClosePanel();Client->Logout();})];
+    else if(Page=="Confirm logout")Body->AddSlot().AutoHeight()[Button(TEXT("Return to character selection"),[this](){
+        ClosePanel();
+        // A roster or reconnect may have arrived since this confirmation was opened.
+        if(Client->GetSessionState()==EACESessionState::InWorld)Client->Logout();
+    })];
     else if(Page=="Characters")
     {
         for(const auto& C:Client->GetCharacters())Body->AddSlot().AutoHeight().Padding(4)[Button(C.DeleteSeconds>0?TEXT("Restore ")+C.Name:C.Name,[this,Id=C.CharacterId,Deleted=C.DeleteSeconds>0](){if(Deleted)Client->GetSession()->RestoreCharacter(Id);else Client->EnterWorld(Id);})];

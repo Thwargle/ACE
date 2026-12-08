@@ -10,6 +10,7 @@ namespace
 constexpr uint32 SunSetup = 0x04000023;
 constexpr uint32 MoonSetup = 0x040000b6;
 constexpr uint32 AsteroidBeltSetup = 0x04000729;
+constexpr uint32 IcefireAsteroidBeltSetup = 0x04000417; // Same sky mesh in the 2017 catalog.
 constexpr uint32 CloudSheetSetup = 0x04000089;
 }
 
@@ -349,7 +350,7 @@ FLinearColor FACELegionsSkyRenderer::Update(float Time, const FACELegionsSkyFram
 			if (L.Setup == SunSetup && L.Sections[J].Additive)
 				Mid->SetScalarParameterValue(TEXT("SunHorizonGlow"),
 					ClearDaylight * (1.f - FMath::SmoothStep(0.f,.65f,float(Frame.Sun.Direction.Z))));
-			if (L.Setup == SunSetup || L.Setup == AsteroidBeltSetup)
+			if (L.Setup == SunSetup || L.Setup == AsteroidBeltSetup || L.Setup == IcefireAsteroidBeltSetup)
 				Mid->SetScalarParameterValue(TEXT("DaylightBackdrop"), ClearDaylight * SkyBrightness);
 		}
 	}

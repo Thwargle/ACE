@@ -79,6 +79,8 @@ bool FACEMobileSessionResumeTest::RunTest(const FString&)
 	Session.EnterMobileBackground();
 	TestFalse(TEXT("No heartbeat before login"), Session.BackgroundHeartbeat.IsValid());
 	Session.State = EACESessionState::InWorld;
+	Session.Creds.Host = TEXT("127.0.0.1");
+	Session.Creds.Port = Peer->GetPort();
 	Session.PlayerGuid = 12345;
 	Session.ClientId = 7;
 	Session.NextPacketSequence = 19;
@@ -160,11 +162,35 @@ bool FACEMobileSessionResumeTest::RunTest(const FString&)
 	Session.Tick(.016f);
 	TestTrue(TEXT("Late peer has a bounded window to reply"), Session.State == EACESessionState::InWorld);
 	TestTrue(TEXT("Real silence still expires"), Session.HasConnectionTimedOut(Deadline + 1.));
-	Session.EnterMobileBackground();
 	Session.RequestLogOff();
-	TestFalse(TEXT("Explicit logout stops background traffic"), Session.BackgroundHeartbeat.IsValid());
+	TestEqual(TEXT("Immediate logout preserves the foreground reply window"), Session.MobileResumeGraceUntil, Deadline);
+	const uint32 AfterRequest = Session.NextFragmentSequence;
+	Session.Tick(60.f);
+	TestTrue(TEXT("Time spent away before Logout cannot expire the new request"), Session.IsLogOffPending());
+	TestEqual(TEXT("A long first frame cannot duplicate a new logout request"), Session.NextFragmentSequence, AfterRequest);
+	Session.NextLogOffRetryAt = FPlatformTime::Seconds() - 1.;
+	Session.Tick(.016f);
+	TestEqual(TEXT("An unanswered logout is retried"), Session.NextFragmentSequence, AfterRequest + 1);
+
+	FACEBinaryWriter LoggedOff;
+	LoggedOff.WriteUInt32(ACEOpcode::CharacterLogOff);
+	Session.HandleGameMessage(LoggedOff.GetData());
+	TestEqual(TEXT("Server confirmation stops request retries"), Session.NextLogOffRetryAt, 0.);
+	TestTrue(TEXT("Still waiting for the authoritative roster"), Session.IsLogOffPending());
 	Session.EnterMobileBackground();
-	TestFalse(TEXT("Background cannot undo explicit logout"), Session.BackgroundHeartbeat.IsValid());
+	TestTrue(TEXT("A second app switch keeps the pending logout connection alive"), Session.BackgroundHeartbeat.IsValid());
+	Session.LogOffDeadline = FPlatformTime::Seconds() - 1.;
+	Session.ResumeMobileSession();
+	TestEqual(TEXT("An expired logout gets a reply window on resume"), Session.LogOffDeadline, Session.MobileResumeGraceUntil);
+	Session.Tick(60.f);
+	TestTrue(TEXT("Late roster can still arrive after the second app switch"), Session.IsLogOffPending());
+	FACEBinaryWriter Roster;
+	Roster.WriteUInt32(ACEOpcode::CharacterList); Roster.WriteUInt32(0); Roster.WriteUInt32(1);
+	Roster.WriteUInt32(12345); Roster.WriteString16L(TEXT("Returned")); Roster.WriteUInt32(0);
+	Roster.WriteUInt32(0); Roster.WriteUInt32(11); Roster.WriteString16L(TEXT("fixture"));
+	Session.HandleGameMessage(Roster.GetData());
+	TestTrue(TEXT("Late roster completes logout on the same session"),
+		Session.State == EACESessionState::CharacterSelect && !Session.IsLogOffPending() && Session.ClientId == 7);
 
 	FACESession SilentPeer;
 	SilentPeer.Creds.Host = TEXT("127.0.0.1");
