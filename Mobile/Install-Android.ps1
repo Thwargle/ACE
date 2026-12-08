@@ -61,7 +61,9 @@ foreach ($name in @('client_portal.dat','client_cell_1.dat','client_local_Englis
     $file = Join-Path $DatDirectory $name
     if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) { throw "Missing DAT: $file" }
 }
-$target = & (Join-Path $PSScriptRoot 'Diagnose-Android.ps1') -ForInstall -AdbPath $AdbPath -Serial $Serial
+$deviceSelection = @{}
+if ($Serial) { $deviceSelection.Serial = $Serial }
+$target = & (Join-Path $PSScriptRoot 'Diagnose-Android.ps1') -ForInstall -AdbPath $AdbPath @deviceSelection
 $AdbPath = $target.AdbPath
 $Serial = $target.Serial
 $deviceArgs = @('-s',$Serial)
