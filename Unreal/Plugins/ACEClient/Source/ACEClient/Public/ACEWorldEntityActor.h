@@ -324,7 +324,8 @@ protected:
 	double LastRemotePositionAt = -100.;
 
 	/** Vertical trace (world static, then outdoor heightfield) for the ground Z under a point. */
-	bool TraceGroundZ(const FVector& AtLocation, float& OutGroundZ, bool bCreatureSupport = false, const FQuat* Rotation = nullptr) const;
+	bool TraceGroundZ(const FVector& AtLocation, float& OutGroundZ, bool bCreatureSupport = false,
+		const FQuat* Rotation = nullptr, float MinDownCm = 0.f) const;
 
 	/** True when LastAceCellId is indoor, or the point sits inside a building EnvCell. */
 	bool ResolveIndoorOccupancy(const FVector& AtLocation, uint32& OutEnvCellId) const;

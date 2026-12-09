@@ -1,8 +1,7 @@
-# AC:Unreal / AC:VR v178
+# AC:Unreal / AC:VR v179
 
-Windows, PC VR, Linux, Quest and Android share version **2026.12.08.178**.
+Windows, PC VR, Linux, Quest and Android share version **2026.12.09.179**.
 
-- On Android, switching back from another app and tapping Logout now gives the server time to return the character list. If the list goes missing, the client reconnects to character selection. It retries once if the server is still closing the previous session.
-- Optional AC2 artwork imports recognize additional DAT layouts, including alternate IDs for Yaraq trees, cobblestone roads and lava cliffs. The import screen shows which artwork your files contain.
-- AC2 artwork loading reuses archive directory reads and skips decoding terrain or grass assets you have turned off.
-- The allegiance panel displays large XP Produced totals correctly, including values that previously appeared as negative numbers or `-1`.
+- The portal from Coral Tunnels to Aerlinthe Island now finds the indoor landing floor beneath the outdoor terrain. This fixes a loading timeout that could disconnect players.
+- Rynthid Stones in Lugian Assault now visibly fall before they explode, making it easier to dodge them.
+- Cave-in rocks, Eggsploder eggs and other falling items now drop to the floor without blocking players. Fast drops check the full distance travelled each frame so they can land correctly even at low frame rates.

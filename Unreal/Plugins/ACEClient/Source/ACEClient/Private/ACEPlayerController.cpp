@@ -5926,8 +5926,7 @@ bool AACEPlayerController::FindWorldEntryPlacement(FVector& OutCapsuleCenter, EW
 	// Portal/login coordinates are authoritative, and the server suppresses
 	// creature contacts while materializing. A mob at the exit must neither
 	// become our floor nor make valid architecture look like an unsafe landing.
-	// Exclude only nearby creature bodies for this placement query; normal
-	// movement immediately resumes their authored collision and escape rules.
+	// Normal movement resumes creature collision and escape rules after reveal.
 	const float Limit = 4.f * WorldScale;
 	TArray<FOverlapResult> Nearby;
 	const auto Shape = Body.WithClearance(0.f,.5f);
@@ -5963,7 +5962,15 @@ bool AACEPlayerController::FindWorldEntryPlacement(FVector& OutCapsuleCenter, EW
 		for (const FOverlapResult& Overlap : Nearby)
 		{
 			const UPrimitiveComponent* Component=Overlap.GetComponent();
-			if (Component && Component->ComponentTags.Contains(TEXT("ACECreatureBody")))
+			if (!Component) continue;
+			// A surface interior can sit just under the land or water sheet.
+			// Match movement's cell partition for both floor and body queries.
+			// Keep land under open-bottom rooms, and never exclude the entire
+			// landblock actor: its scenery and building shells still block.
+			if (Component->ComponentHasTag(TEXT("ACECreatureBody"))
+				|| (Component->ComponentHasTag(TEXT("ACEOutdoorTerrain")) && Dat
+					&& ACECellTransit::IsIndoorCell(Pose.CellId)
+					&& !ACECellTransit::UsesOutdoorGround(*Dat, Pose.CellId, CandidateFeet, WorldScale)))
 				Params.AddIgnoredComponent(Component);
 		}
 		FHitResult Floor;

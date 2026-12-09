@@ -894,6 +894,7 @@ namespace ACEPhysicsState
 	constexpr int32 HasDefaultAnim = 0x00040000;
 	constexpr int32 HasDefaultScript = 0x00080000;
 	constexpr int32 Cloaked = 0x00100000;
+	constexpr int32 ReportCollisionsAsEnvironment = 0x00200000;
 }
 
 /** PhysicsDesc / PositionPack sequence indices (ACE PhysicsTimeStamp). */

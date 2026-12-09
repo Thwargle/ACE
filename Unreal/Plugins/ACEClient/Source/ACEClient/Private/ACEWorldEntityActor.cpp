@@ -54,6 +54,30 @@ namespace
 		}
 	}
 
+	// ACE uses creature descriptors for some environmental objects. Their
+	// movement spheres still participate in gravity, even when created at rest.
+	bool IsEnvironmentalCreature(const AACEWorldEntityActor& Actor)
+	{
+		return !Actor.bIsPlayer && !Actor.bIsSelf && (Actor.ItemType & ACEItemType::Creature)
+			&& (Actor.PhysicsState & ACEPhysicsState::ReportCollisionsAsEnvironment)
+			&& !(Actor.ObjectDescriptionFlags & ACEObjectDescFlag::Attackable);
+	}
+
+	// GeneratorProfile.Spawn allocates dynamic IDs (ACE ObjectGuid.DynamicMin/Max).
+	// Generated drops such as cave-in rocks ignore other objects, but retail
+	// CEnvCell still tests their movement spheres against the room. Preserve
+	// authored landblock placements, including ethereal items on display.
+	bool IsGeneratedDrop(const AACEWorldEntityActor& Actor)
+	{
+		const uint32 Guid = static_cast<uint32>(Actor.GetACEGuid());
+		return Guid >= 0x80000000u && Guid != MAX_uint32 && !Actor.IsWieldedWorldItem()
+			&& !Actor.bIsPlayer && !Actor.bIsSelf && !Actor.IsCorpse()
+			&& Actor.ItemType && !(Actor.ItemType & (ACEItemType::Creature | ACEItemType::Portal))
+			&& !IsRetailPortalEffectSetup(Actor.SetupId)
+			&& (Actor.PhysicsState & ACEPhysicsState::Gravity)
+			&& (Actor.PhysicsState & ACEPhysicsState::IgnoreCollisions);
+	}
+
 	void HideCollisionVisuals(UCapsuleComponent* Proxy, UTextRenderComponent* Label)
 	{
 		if (Proxy)
@@ -1454,14 +1478,21 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 			// ACE PhysicsGlobals.Gravity = 9.8 in AC units/sec² (same magnitude as Earth m/s²).
 			const bool bMissile = (PhysicsState & ACEPhysicsState::Missile) != 0;
 			const bool bProp = !bMissile && !bIsPlayer && !(ItemType & ACEItemType::Creature) && !IsCorpse();
-			const bool bNeedsFloor = bProp && !bSetupHasNoMovementSpheres && (PhysicsState & ACEPhysicsState::Gravity);
+			const bool bNeedsFloor = (bProp || (!bMissile && IsEnvironmentalCreature(*this)))
+				&& !bSetupHasNoMovementSpheres && (PhysicsState & ACEPhysicsState::Gravity);
 			// Retail enters physics only after SetPosition resolves the resident
 			// cell. A terrain-height fallback is insufficient while an outdoor
 			// pedestal/table or indoor furniture is still being installed.
 			if (bNeedsFloor && PlacementTerrain.IsValid()
 				&& !PlacementTerrain->IsObjectCellCollisionReady(LastAceCellId)) return;
+			// A fast drop can travel farther in one frame than the normal step
+			// probe reaches. Check the full descent before advancing past a floor.
+			const FVector Acceleration = (PhysicsState & ACEPhysicsState::Gravity) != 0
+				? FVector(0.f, 0.f, -9.8f) : FVector::ZeroVector;
+			const FVector Travel = FACEPosition::AceVectorToUnreal(
+				AcePhysicsVelocity * Step + Acceleration * (0.5f * Step * Step), WorldScale);
 			float PropGroundZ = 0.f;
-			const bool bPropSupport = bNeedsFloor && TraceGroundZ(RemotePredictLocation, PropGroundZ, true);
+			const bool bPropSupport = bNeedsFloor && TraceGroundZ(RemotePredictLocation, PropGroundZ, true, nullptr, -Travel.Z + 1.f);
 			// Wait for an unloaded room, not for a floor hit. A loaded room may
 			// contain a deep pit, and a VR drop outdoors must still follow its arc.
 			uint32 PropCell = 0;
@@ -1470,14 +1501,11 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 				&& !AACEEnvCellActor::HasActiveCollision(GetWorld(), static_cast<int32>(PropCell));
 			// Sphere-less objects may still rotate, animate and emit particles.
 			// They cannot translate, even if a create/vector packet carries gravity velocity.
-			const float PhysicsStep = bWaitForRoom || bSetupHasNoMovementSpheres ? 0.f : Step;
-			const FVector Acceleration = (PhysicsState & ACEPhysicsState::Gravity) != 0
-				? FVector(0.f, 0.f, -9.8f) : FVector::ZeroVector;
-			// Velocity in ObjectCreate / VectorUpdate is world-space ACE units/sec.
-			const FVector UnrealVel = FACEPosition::AceVectorToUnreal(AcePhysicsVelocity, WorldScale);
-			RemotePredictLocation += UnrealVel * PhysicsStep
-				+ FACEPosition::AceVectorToUnreal(Acceleration, WorldScale) * (0.5f * PhysicsStep * PhysicsStep);
-			AcePhysicsVelocity += Acceleration * PhysicsStep;
+			if (!bWaitForRoom && !bSetupHasNoMovementSpheres)
+			{
+				RemotePredictLocation += Travel;
+				AcePhysicsVelocity += Acceleration * Step;
+			}
 			if (!bRemoteCorrectionPending) RemoteAnchorLocation = RemotePredictLocation;
 
 			if (!AcePhysicsOmega.IsNearlyZero())
@@ -1509,7 +1537,7 @@ void AACEWorldEntityActor::Tick(float DeltaTime)
 			if (!bSetupHasNoMovementSpheres && !bMissile && (PhysicsState & ACEPhysicsState::Gravity) && AcePhysicsVelocity.Z <= 0.f)
 			{
 				float GroundZ = 0.f;
-				if (bProp ? (GroundZ = PropGroundZ, bPropSupport) : TraceGroundZ(RemotePredictLocation, GroundZ, true))
+				if (bNeedsFloor ? (GroundZ = PropGroundZ, bPropSupport) : TraceGroundZ(RemotePredictLocation, GroundZ, true))
 				{
 					if (bProp && !MovementSpheresAc.IsEmpty())
 					{
@@ -1914,7 +1942,8 @@ void AACEWorldEntityActor::EndRemoteVRRoot()
 	RefreshActorTickEnabled();
 }
 
-bool AACEWorldEntityActor::TraceGroundZ(const FVector& AtLocation, float& OutGroundZ, bool bCreatureSupport, const FQuat* Rotation) const
+bool AACEWorldEntityActor::TraceGroundZ(const FVector& AtLocation, float& OutGroundZ, bool bCreatureSupport,
+	const FQuat* Rotation, float MinDownCm) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ACE_RemoteGround);
 	UWorld* World = GetWorld();
@@ -1926,7 +1955,7 @@ bool AACEWorldEntityActor::TraceGroundZ(const FVector& AtLocation, float& OutGro
 	// Moving feet use a short support probe. A tall ray can choose a shop
 	// ceiling/roof instead of the floor under the actor.
 	const float UpProbe = bCreatureSupport ? MovementStepHeight*GetActorScale3D().GetAbsMax()+2.f : 4.f*WorldScale;
-	const float DownProbe = bCreatureSupport ? GroundClampBandAc*WorldScale : 16.f*WorldScale;
+	const float DownProbe = bCreatureSupport ? FMath::Max(GroundClampBandAc*WorldScale, MinDownCm) : 16.f*WorldScale;
 	const FVector Start(AtLocation.X, AtLocation.Y, AtLocation.Z + UpProbe);
 	const FVector End(AtLocation.X, AtLocation.Y, AtLocation.Z - DownProbe);
 
@@ -2612,10 +2641,11 @@ void AACEWorldEntityActor::ApplyACEPosition(const FACEPosition& Position, bool b
 	// CPhysicsObj::enter_world activates a non-static body even when its initial
 	// velocity is zero. Stuck is an inventory permission, not a physics flag.
 	// Retail UpdateObjectInternal preserves translation for setups without
-	// movement spheres (e.g. hanging signs); ethereal art has no floor contact.
-	if ((!Creature || IsCorpse()) && !bMissile && !Position.bIsGrounded && !MovementSpheresAc.IsEmpty()
+	// movement spheres (e.g. hanging signs).
+	const bool bEnvironmentSpawn = bSnap && !bPositionEvent && !Position.bHasContactState && IsEnvironmentalCreature(*this);
+	if ((!Creature || IsCorpse() || bEnvironmentSpawn) && !bMissile && !Position.bIsGrounded && !MovementSpheresAc.IsEmpty()
 		&& (PhysicsState & ACEPhysicsState::Gravity)
-		&& !(PhysicsState & (ACEPhysicsState::Static | ACEPhysicsState::Ethereal)))
+		&& !(PhysicsState & ACEPhysicsState::Static) && (!IsEthereal() || IsGeneratedDrop(*this)))
 		bHavePhysicsVelocity = true;
 	RefreshActorTickEnabled();
 }
@@ -2879,8 +2909,8 @@ void AACEWorldEntityActor::ApplyPhysicsVelocity(const FVector& AceVelocity, cons
 	// CPhysicsObj::UpdateObjectInternal translates through the setup's movement
 	// spheres. Creature is also used for stationary quest objects and does not
 	// exempt them from the zero-sphere rule. Stuck containers with spheres settle.
-	const bool bAnchoredProp = (MovementSpheresAc.IsEmpty()
-		|| (PhysicsState & (ACEPhysicsState::Static | ACEPhysicsState::Ethereal)))
+	const bool bAnchoredProp = (MovementSpheresAc.IsEmpty() || (PhysicsState & ACEPhysicsState::Static)
+		|| (IsEthereal() && !IsGeneratedDrop(*this)))
 		&& !bIsPlayer && !bIsSelf && (ItemType & ACEItemType::Creature) == 0
 		&& (PhysicsState & ACEPhysicsState::Missile) == 0;
 	AcePhysicsVelocity = bAnchoredProp || bSetupHasNoMovementSpheres ? FVector::ZeroVector : AceVelocity;
