@@ -60,6 +60,33 @@ static FORCENOINLINE void CheckAutoQuestQuery(FAutomationTestBase& Test,UACEPlug
     Packets.Reset();H->AutoQuest.Reset();
 }
 
+template<class TPacketMap>
+static FORCENOINLINE void CheckGlendenKeyDispatch(FAutomationTestBase& Test,TMap<int32,FACEWorldObject>& Objects,
+    int32 Player,TPacketMap& Packets,TFunctionRef<void(const TSharedPtr<FJsonObject>&)> Send)
+{
+    FACEWorldObject SidePack;SidePack.Guid=9106;SidePack.ContainerId=Player;
+    SidePack.ItemsCapacity=24;SidePack.ItemType=ACEItemType::Container;
+    FACEWorldObject Rusty;Rusty.Guid=int32(0x80001008u);Rusty.ContainerId=SidePack.Guid;
+    Rusty.WeenieClassId=1249;Rusty.Name=TEXT("Key");Rusty.ItemType=16384;
+    Rusty.ItemUseable=2097160;Rusty.MaxStructure=Rusty.Structure=10;
+    FACEWorldObject Prison;Prison.Guid=0x701e304f;Prison.WeenieClassId=1245;Prison.Name=TEXT("Door");
+    Prison.ObjectDescriptionFlags=ACEObjectDescFlag::Door;Prison.bHasPosition=true;
+    Prison.Position.CellId=0x01e30285;Prison.Position.Location={94.75,-60,0};Prison.ItemUseable=32;
+    for(const auto& Obj:{SidePack,Rusty,Prison})Objects.Add(Obj.Guid,Obj);
+    auto Use=MakeShared<FJsonObject>();Use->SetNumberField(TEXT("item"),uint32(Rusty.Guid));
+    Use->SetNumberField(TEXT("target"),Prison.Guid);
+    Packets.Reset();Send(Use);
+    Test.TestEqual(TEXT("One key application from a side pack"),Packets.Num(),1);
+    for(const auto& Packet:Packets)
+    {
+        FACEBinaryReader R(Packet.Value.Payload);R.Skip(24);
+        Test.TestEqual(TEXT("Unlock with UseWithTarget"),R.ReadUInt32(),ACEGameAction::UseWithTarget);
+        Test.TestEqual(TEXT("Carried key is the source"),R.ReadUInt32(),uint32(Rusty.Guid));
+        Test.TestEqual(TEXT("Prison door is the target"),R.ReadUInt32(),uint32(Prison.Guid));
+    }
+    for(int32 Id:{SidePack.Guid,Rusty.Guid,Prison.Guid})Objects.Remove(Id);
+}
+
 static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPluginSubsystem* H,UACEClientSubsystem* C,
     TSharedPtr<FACEClientPlugin> Panel,TSharedPtr<FACEClientPlugin> UCM,FACEPosition& PlayerPosition,
     FACEPlayerVitals& Vitals,TMap<int32,FACEWorldObject>& Objects,TArray<int32>& Book,TMap<uint32,FACEPosition>& Positions,
@@ -396,6 +423,265 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
     Test.TestTrue(TEXT("Warden inspects without consuming proof"),!A->Running&&A->Status.Contains(TEXT("complete"))&&Objects.Contains(Staff.Guid));
     Objects.Remove(NPC.Guid);Objects.Remove(Staff.Guid);
 
+    // Replay Folthid from the Facility Hub using the actual DAT routes and
+    // host intents. Simulate only movement completion and server receipts.
+    {
+        using namespace ACEAutoQuest;
+        const int32 Folthid=All.IndexOfByPredicate([](const auto& Q){return Q.NPC==42130;});
+        if(!Test.TestTrue(TEXT("Folthid Warden present"),All.IsValidIndex(Folthid)))return false;
+        const auto& Quest=All[Folthid];
+        A->Selected=Folthid;A->SelectedOffer=1;
+        for(uint32 X=0xc0;X<=0xc3;++X)for(uint32 Y=0x73;Y<=0x75;++Y)
+            if(!HubDat->GetOrBuildLandblockMesh((X<<24)|(Y<<16)))return false;
+        auto AtNPC=[&](uint32 Cell,FVector At,uint32 Id,const FString& Name)
+        {
+            PlayerPosition.CellId=Cell;PlayerPosition.Location=At;
+            NPC.Position=PlayerPosition;NPC.Name=Name;NPC.WeenieClassId=Id;Objects.Add(NPC.Guid,NPC);
+        };
+        auto Expect=[&](const TCHAR* Label,const TCHAR* Verb,int32 Id)
+        {
+            auto Action=TickQuest();
+            return Test.TestTrue(*FString::Printf(TEXT("%s (%s)"),Label,*A->Status),Action&&
+                Action->HasField(TEXT("item"))&&Action->GetNumberField(TEXT("item"))==Id&&
+                Action->GetStringField(TEXT("action"))==Verb);
+        };
+        AtNPC(Quest.HubCell,{81.6112,-73.6649,.005},Quest.NPC,Quest.Contact);
+        H->BeginAutoQuest(Folthid);
+        if(!Expect(TEXT("Ask Warden for estate access"),TEXT("use_world"),NPC.Guid))return false;
+        C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid,TEXT("Return to me with the Dull Dagger or the Dagger of Tikola and I'll reward you for your work."));
+        TickQuest();Objects.Remove(NPC.Guid);
+        PlayerPosition.CellId=0x8a0201e3;PlayerPosition.Location={80,-80,0};
+        Portal.Position=PlayerPosition;Portal.WeenieClassId=42158;Portal.Name=TEXT("Folthid Estate");Portal.ItemUseable=48;
+        Objects.Add(Portal.Guid,Portal);
+        if(!Expect(TEXT("Take unlocked estate portal"),TEXT("use_world"),Portal.Guid))return false;
+        Objects.Remove(Portal.Guid);++TeleportSeq;
+        PlayerPosition.CellId=0xc274001c;PlayerPosition.Location={94.5394,81.4253,24.005};
+        TickQuest();
+        if(!Test.TestTrue(*FString::Printf(TEXT("Navigate to Raxanza (%s)"),*A->Status),A->Running&&!A->Run.Gallery.IsEmpty()))return false;
+        AtNPC(0xc2740103,{107.947,81.3866,24.005},5024,TEXT("Raxanza Folthid"));
+        A->Run.Gallery.Reset();
+        if(!Expect(TEXT("Ask for cellar key"),TEXT("use_world"),NPC.Guid))return false;
+        FACEWorldObject KeyItem=Clay;KeyItem.Guid=1031;KeyItem.WeenieClassId=5021;KeyItem.Name=TEXT("Key");
+        Objects.Add(KeyItem.Guid,KeyItem);Objects.Remove(NPC.Guid);TickQuest();
+        const auto* Dagger=CollectionSite(5017);
+        MoveTo(Dagger->Outside);PlayerPosition.Location.Z=13.66;
+        Portal.Position=PlayerPosition;Portal.WeenieClassId=Dagger->Portal;Portal.Name=Dagger->Entrance;
+        Objects.Add(Portal.Guid,Portal);
+        if(!Expect(TEXT("Use cellar portal"),TEXT("use_world"),Portal.Guid))return false;
+        Objects.Remove(Portal.Guid);++TeleportSeq;
+        PlayerPosition.CellId=Dagger->EntryCell;PlayerPosition.Location=Dagger->Arrival;
+        int Jumps=0;
+        auto WalkDungeon=[&](uint32 Goal)
+        {
+            for(int I=0;I<256&&A->Running;++I)
+            {
+                auto Action=TickQuest();
+                if(Action&&Action->HasField(TEXT("action")))
+                {
+                    if(Action->GetStringField(TEXT("action"))!=TEXT("jump"))return Action;
+                    Test.TestTrue(TEXT("Directed ledge jump"),Action->GetNumberField(TEXT("forward"))>0&&
+                        Action->GetNumberField(TEXT("forward"))<=1&&Action->GetNumberField(TEXT("charge"))>0);
+                    ++Jumps;PlayerPosition.Location=A->Run.Landing;A->Run.JumpAt-=2.;
+                }
+                else if(!A->Run.Gallery.IsEmpty())PlayerPosition.Location=A->Run.Gallery[0];
+                else return Action;
+                if(A->Run.Gallery.Num()==1)PlayerPosition.CellId=Goal;
+            }
+            return TSharedPtr<FJsonObject>();
+        };
+        for(const uint32 DoorId:{0x7013b052u,0x7013b028u,0x7013b00fu,0x7013b007u})
+        {
+            const auto* Task=A->Run.Sequence.Current();
+            if(!Test.TestTrue(TEXT("Correct next gate"),Task&&Task->Mechanism&&Task->Mechanism->GateId==DoorId))return false;
+            const auto& Step=*Task->Mechanism;
+            FACEWorldObject Switch;Switch.Guid=Step.SwitchId;Switch.WeenieClassId=Step.SwitchClass;
+            Switch.Position.CellId=Step.Cell;Switch.Position.Location=FVector(Step.Point,Step.Floor);
+            Switch.bHasPosition=true;Switch.ItemUseable=48;Switch.Name=Step.Name;Objects.Add(Switch.Guid,Switch);
+            auto Door=Switch;Door.Guid=Step.GateId;Door.WeenieClassId=Step.GateClass;
+            // Remote levers and the doors they operate are in different rooms.
+            switch(DoorId)
+            {
+                case 0x7013b028:Door.Position.CellId=0x013b0240;Door.Position.Location={40,-54.75,-17.918};break;
+                case 0x7013b00f:Door.Position.CellId=0x013b0144;Door.Position.Location={30,-54.75,-60};break;
+                case 0x7013b007:Door.Position.CellId=0x013b0126;Door.Position.Location={65.25,-20,-66};break;
+            }
+            Door.ObjectDescriptionFlags=ACEObjectDescFlag::Door;Objects.Add(Door.Guid,Door);
+            auto Action=WalkDungeon(Step.Cell);
+            if(!Test.TestTrue(*FString::Printf(TEXT("Reach %s (%s at %s, sent %.3f, pending portal %d, points %d)"),
+                Step.Name,*A->Status,*PlayerPosition.Location.ToString(),A->Run.Sent,int(A->Run.WaitingForPortal),A->Run.Gallery.Num()),
+                Action&&Action->HasField(TEXT("item"))&&Action->GetNumberField(TEXT("item"))==Step.SwitchId))return false;
+            if(Step.KeyClass)
+            {
+                Test.TestEqual(TEXT("Inspect cellar lock"),Action->GetStringField(TEXT("action")),FString(TEXT("identify")));
+                FACEAppraisalInfo Lock;Lock.bSuccess=true;Lock.BoolProperties.Add(3,true);Appraisals.Add(Door.Guid,Lock);
+                if(!Expect(TEXT("Use cellar key"),TEXT("apply_item"),KeyItem.Guid))return false;
+                Objects.Remove(KeyItem.Guid);A->Run.KeyUsed-=3.;
+                Lock.BoolProperties.Add(3,false);Appraisals.Add(Door.Guid,Lock);
+                if(!Expect(TEXT("Open unlocked cellar door"),TEXT("use_world"),Door.Guid))return false;
+                Appraisals.Remove(Door.Guid);
+            }
+            else Test.TestEqual(TEXT("Use correct remote control"),Action->GetNumberField(TEXT("linked_gate")),double(DoorId));
+            const auto AwaitGate=TickQuest();
+            Test.TestTrue(TEXT("Wait for open before advancing"),AwaitGate&&!AwaitGate->HasField(TEXT("action"))&&A->Run.Sequence.Current()==Task);
+            Objects.FindChecked(Door.Guid).PhysicsState=ACEPhysicsState::Ethereal;
+            TickQuest();Objects.Remove(Switch.Guid);Objects.Remove(Door.Guid);
+        }
+        WalkDungeon(Dagger->Cell);
+        if(!Test.TestTrue(*FString::Printf(TEXT("Reach Aste Sclavus (%s)"),*A->Status),A->Running&&Jumps>=3&&
+            FVector::Distance(PlayerPosition.Location,Dagger->Point)<3.))return false;
+        {
+            // The boss is outside the six-metre self-defense radius. Only
+            // the selected objective should be passed to UCM at this range.
+            auto Snapshot=MakeShared<FJsonObject>();
+            auto Profile=MakeShared<FJsonObject>(*Original);
+            TSharedPtr<FJsonObject> Intent;
+            auto Candidate=[&](uint32 ClassId)
+            {
+                auto Row=MakeShared<FJsonObject>();
+                Row->SetNumberField(TEXT("wcid"),ClassId);
+                Row->SetNumberField(TEXT("distance"),9.);
+                Row->SetNumberField(TEXT("cell"),Dagger->Cell);
+                Row->SetNumberField(TEXT("x"),PlayerPosition.Location.X+9.);
+                Row->SetNumberField(TEXT("y"),PlayerPosition.Location.Y);
+                return MakeShared<FJsonValueObject>(Row);
+            };
+            Snapshot->SetArrayField(TEXT("targets"),{Candidate(212),Candidate(5025)});
+            if(!Test.TestTrue(TEXT("Continue with UCM at the boss"),H->PrepareAutoQuest(Snapshot,Profile,Intent)&&
+                Profile->GetStringField(TEXT("combat"))==TEXT("auto")))return false;
+            const auto& Targets=Snapshot->GetArrayField(TEXT("targets"));
+            Test.TestTrue(TEXT("Aste Sclavus selected"),Targets.Num()==1&&Targets[0]->AsObject()->GetNumberField(TEXT("wcid"))==5025);
+            Snapshot->RemoveField(TEXT("targets"));
+            Snapshot->SetArrayField(TEXT("contents"),{Candidate(5016),Candidate(5017)});
+            if(!Test.TestTrue(TEXT("Wait for selected proof from corpse"),H->PrepareAutoQuest(Snapshot,Profile,Intent)&&
+                Profile->GetBoolField(TEXT("looting"))&&A->Run.Phase==EPhase::Hunt))return false;
+            const auto& Rules=Profile->GetArrayField(TEXT("loot_rules"));
+            const auto& Contents=Snapshot->GetArrayField(TEXT("contents"));
+            Test.TestTrue(TEXT("Keep only the selected dagger"),Contents.Num()==1&&
+                Contents[0]->AsObject()->GetNumberField(TEXT("wcid"))==5017&&Rules.Num()==1&&
+                Rules[0]->AsObject()->GetStringField(TEXT("name"))==TEXT("Dagger of Tikola"));
+        }
+        FACEWorldObject Proof=Clay;Proof.Guid=1032;Proof.WeenieClassId=5017;Proof.Name=TEXT("Dagger of Tikola");
+        Objects.Add(Proof.Guid,Proof);
+        if(!Expect(TEXT("Gem back after receiving Tikola"),TEXT("use_item"),ReturnStone.Guid))return false;
+        ++TeleportSeq;PlayerPosition.CellId=0x8a020212;PlayerPosition.Location={58.6391,-89.9231,HubLanding.Origin.Z};
+        TickQuest();
+        Test.TestTrue(TEXT("Return to Folthid Warden"),A->Run.PortalCell==Quest.HubCell&&!A->Run.Gallery.IsEmpty());
+        AtNPC(Quest.HubCell,{81.6112,-73.6649,.005},Quest.NPC,Quest.Contact);
+        if(!Expect(TEXT("Show Dagger of Tikola"),TEXT("give"),Proof.Guid))return false;
+        C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid,Quest.Reward);TickQuest();
+        Test.TestTrue(TEXT("Credit only after Warden accepts proof"),!A->Running&&A->Stamps.Contains(Quest.Flag)&&Objects.Contains(Proof.Guid));
+        Objects.Remove(Proof.Guid);Objects.Remove(NPC.Guid);A->SelectedOffer=0;
+    }
+
+    // Glenden Wood has four inventory items named Key. Resume with the
+    // plain one in a side pack and the unrelated chest key in the main pack.
+    {
+        using namespace ACEAutoQuest;
+        const int32 Glenden=All.IndexOfByPredicate([](const auto& Q){return Q.NPC==42132;});
+        if(!Test.TestTrue(TEXT("Glenden Wood Warden"),All.IsValidIndex(Glenden)))return false;
+        FACEWorldObject Bag=Clay;Bag.Guid=1040;Bag.ItemsCapacity=24;Bag.Name=TEXT("Pack");
+        Bag.ItemType=ACEItemType::Container;Objects.Add(Bag.Guid,Bag);
+        auto AddKey=[&](int32 ClassId)
+        {
+            FACEWorldObject Key=Clay;Key.Guid=int32(0x80001000u+ClassId);Key.WeenieClassId=ClassId;
+            Key.Name=TEXT("Key");Key.ItemType=16384;Key.ItemUseable=2097160;
+            Key.Structure=Key.MaxStructure=10;
+            if(ClassId!=1247)Key.ContainerId=Bag.Guid;
+            Objects.Add(Key.Guid,Key);
+        };
+        AddKey(1247);AddKey(1248);
+        auto AddDoor=[&](int32 Id,uint32 ClassId,uint32 Cell,FVector At)
+        {
+            FACEWorldObject Door;Door.Guid=Id;Door.Name=TEXT("Door");Door.WeenieClassId=ClassId;
+            Door.ObjectDescriptionFlags=ACEObjectDescFlag::Door;Door.ItemUseable=32;
+            Door.bHasPosition=true;Door.Position.CellId=Cell;Door.Position.Location=At;
+            Objects.Add(Id,Door);
+        };
+        AddDoor(0x701e302f,1244,0x01e30227,{44.75,-20,0});
+        AddDoor(0x701e304f,1245,0x01e30285,{94.75,-60,0});
+        AddDoor(0x701e306d,1246,0x01e30301,{125.25,-70,0});
+        PlayerPosition.CellId=CollectionSite(1248)->Cell;
+        PlayerPosition.Location=CollectionSite(1248)->Point;
+        A->Selected=Glenden;A->SelectedOffer=0;
+        H->BeginAutoQuest(Glenden);
+        if(!Test.TestTrue(*FString::Printf(TEXT("Resume from side-pack key (%s)"),*A->Status),
+            A->Running&&A->Run.Sequence.Current()&&A->Run.Sequence.Current()->Output==1249))return false;
+        TArray<int32> Unlocked;
+        bool CheckedBars=false;
+        for(uint32 Item:{1249u,1250u,42121u})
+        {
+            const auto* Goal=CollectionSite(Item);
+            // Respawn the locks between kills to cover the way out as well.
+            for(int32 Id:{0x701e302f,0x701e304f,0x701e306d})Objects.FindChecked(Id).PhysicsState=0;
+            for(int Tick=0;Tick<650&&A->Running;++Tick)
+            {
+                A->Run.Sequence.NextUse=0;
+                TSharedPtr<FJsonObject> Action;
+                if(Item==1249&&!CheckedBars&&FVector::Distance(PlayerPosition.Location,FVector(44.75,-20,0))<3.)
+                {
+                    auto Snapshot=MakeShared<FJsonObject>();
+                    auto Profile=MakeShared<FJsonObject>(*Original);
+                    auto Bloodblade=MakeShared<FJsonObject>();
+                    Bloodblade->SetNumberField(TEXT("cell"),Goal->Cell);
+                    Bloodblade->SetNumberField(TEXT("wcid"),1241);
+                    Bloodblade->SetNumberField(TEXT("x"),Goal->Point.X);
+                    Bloodblade->SetNumberField(TEXT("y"),Goal->Point.Y);
+                    Bloodblade->SetNumberField(TEXT("distance"),FVector::Distance(PlayerPosition.Location,Goal->Point));
+                    Bloodblade->SetBoolField(TEXT("line_of_sight"),true);
+                    Snapshot->SetArrayField(TEXT("targets"),{MakeShared<FJsonValueObject>(Bloodblade)});
+                    if(!Test.TestTrue(TEXT("Seeing the Bloodblade through bars keeps the lock approach"),
+                        H->PrepareAutoQuest(Snapshot,Profile,Action)&&Snapshot->GetArrayField(TEXT("targets")).IsEmpty()&&
+                        Action&&Action->HasField(TEXT("item"))&&Action->GetNumberField(TEXT("item"))==0x701e302f))return false;
+                    CheckedBars=true;
+                }
+                else Action=TickQuest();
+                if(Action&&Action->HasField(TEXT("action")))
+                {
+                    if(Action->GetStringField(TEXT("action"))==TEXT("jump"))
+                    {
+                        PlayerPosition.Location=A->Run.Landing;A->Run.JumpAt-=3.;continue;
+                    }
+                    if(!Test.TestTrue(TEXT("Inspect the lock first"),Action->GetStringField(TEXT("action"))==TEXT("identify")))return false;
+                    const int32 Id=int32(Action->GetNumberField(TEXT("item")));
+                    const int32 KeyId=Id==0x701e302f?1248:Id==0x701e304f?1249:1250;
+                    FACEAppraisalInfo Lock;Lock.bSuccess=true;Lock.BoolProperties.Add(3,true);
+                    Appraisals.Add(Id,Lock);A->Run.Sequence.NextUse=0;
+                    auto Unlock=TickQuest();
+                    if(!Test.TestTrue(*FString::Printf(TEXT("Use exact key %d on %08x (%s)"),KeyId,Id,*A->Status),
+                        Unlock&&Unlock->HasField(TEXT("target"))&&Unlock->GetStringField(TEXT("action"))==TEXT("apply_item")&&
+                        Unlock->GetNumberField(TEXT("item"))==double(0x80001000u+KeyId)&&Unlock->GetNumberField(TEXT("target"))==Id))return false;
+                    Unlocked.Add(KeyId);
+                    auto PendingLock=TickQuest();
+                    Test.TestTrue(TEXT("Do not repeat the key while awaiting the lock"),PendingLock&&!PendingLock->HasField(TEXT("action")));
+                    A->Run.Sequence.UsedGate-=3.;A->Run.Sequence.NextUse=0;
+                    Lock.BoolProperties.Add(3,false);Appraisals.Add(Id,Lock);
+                    auto Open=TickQuest();
+                    if(!Test.TestTrue(TEXT("Open only after confirmed unlock"),Open&&Open->HasField(TEXT("open_only"))&&
+                        Open->GetBoolField(TEXT("open_only"))&&Open->GetNumberField(TEXT("item"))==Id))return false;
+                    Objects.FindChecked(Id).PhysicsState=ACEPhysicsState::Ethereal;
+                    Appraisals.Remove(Id);
+                }
+                else if(!A->Run.Gallery.IsEmpty())
+                    PlayerPosition.Location+=(A->Run.Gallery[0]-PlayerPosition.Location).GetClampedToMaxSize(1.25);
+                else break;
+            }
+            if(!Test.TestTrue(*FString::Printf(TEXT("Reach Glenden drop %u (%s at %s)"),Item,*A->Status,*PlayerPosition.Location.ToString()),
+                A->Running&&FVector::Distance(PlayerPosition.Location,Goal->Point)<3.))return false;
+            PlayerPosition.CellId=Goal->Cell;
+            if(Item!=42121){AddKey(Item);TickQuest();}
+        }
+        Test.TestTrue(TEXT("Use the correct key on entry, re-entry and final passage"),
+            CheckedBars&&Unlocked==TArray<int32>{1248,1248,1249,1249,1250});
+        FACEWorldObject Proof=Clay;Proof.Guid=1041;Proof.WeenieClassId=42121;Proof.Name=All[Glenden].Offers[0].Item;
+        Objects.Add(Proof.Guid,Proof);
+        const auto Back=TickQuest();
+        Test.TestTrue(TEXT("Return to Hub with the hauberk"),Back&&Back->HasField(TEXT("item"))&&
+            Back->GetNumberField(TEXT("item"))==ReturnStone.Guid);
+        H->Stop(TEXT("ucm"),TEXT("Test"));
+        for(int32 Id:{0x701e302f,0x701e304f,0x701e306d,1040,1041})Objects.Remove(Id);
+        for(int32 Id=1247;Id<=1250;++Id)Objects.Remove(int32(0x80001000u+Id));
+    }
+
     // Reports share their display name. A different report in a pack must
     // never stop the trip or be offered in place of the selected one.
     const int32 Report=All.IndexOfByPredicate([](const auto& Entry)
@@ -471,7 +757,12 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
     Test.TestTrue(TEXT("Never choose between competing gateways"),Ambiguous&&!Ambiguous->HasField(TEXT("action")));
     Objects.Remove(1012);
     Decision=TickQuest();
-    Test.TestTrue(TEXT("Enter only the newly summoned Gateway"),Decision&&Decision->GetNumberField(TEXT("item"))==1011&&
+    Test.TestTrue(TEXT("Do not walk into an old gateway overlapping the new one"),
+        Decision&&!Decision->HasField(TEXT("item"))&&!A->Run.WaitingForPortal&&A->Run.WaitingForGateway);
+    // Clear the approach while leaving the preexisting gateway in range.
+    Objects.FindChecked(1010).Position.Location.X-=6.;
+    Decision=TickQuest();
+    Test.TestTrue(TEXT("Enter only the newly summoned Gateway"),Decision&&Decision->HasField(TEXT("item"))&&Decision->GetNumberField(TEXT("item"))==1011&&
         Decision->GetStringField(TEXT("action"))==TEXT("use_world")&&A->Run.WaitingForPortal);
     Objects.Remove(1010);Objects.Remove(1011);
     PlayerPosition.CellId=0x00070145;PlayerPosition.Location=FVector(70,-80,0);++TeleportSeq;
@@ -1423,8 +1714,14 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
             Session.WorldObjects.Remove(Essence.Guid);H->Appraisals.Remove(Essence.Guid);
             Session.PendingCombatMode=0;Session.ApplyServerCombatMode(OldMode);P->WaitAction.Empty();P->NextAction=0;
         }
+        const auto CheckInventoryDispatch=[&]()
         {
-            const int32 OldMode=Session.PlayerVitals.CombatMode;Session.PendingCombatMode=0;Session.ApplyServerCombatMode(1);
+            // Exercise the inventory dispatcher as well as the quest planner.
+            const int32 OldMode=Session.PlayerVitals.CombatMode;
+            Session.PendingCombatMode=0;Session.ApplyServerCombatMode(1);
+            CheckGlendenKeyDispatch(*this,Session.WorldObjects,Session.PlayerGuid,Session.CachedC2SPackets,
+                [&](const TSharedPtr<FJsonObject>& Use){H->ExecuteInventory(*P,Use,TEXT("apply_item"));});
+            H->ObserveUseDone(0);
             FACEWorldObject Stone;Stone.Guid=9100;Stone.ContainerId=Session.PlayerGuid;Stone.Name=TEXT("Mana Stone");Stone.ItemType=ACEItemType::ManaStone;Stone.ItemUseable=0x00100008;
             FACEWorldObject Donor;Donor.Guid=9101;Donor.ContainerId=Session.PlayerGuid;Donor.Name=TEXT("Donor");Donor.ItemType=ACEItemType::Jewelry;
             Session.WorldObjects.Add(Stone.Guid,Stone);Session.WorldObjects.Add(Donor.Guid,Donor);
@@ -1479,7 +1776,8 @@ bool FACEPluginRequestsTest::RunTest(const FString&)
             Session.Creds.bGDLE=WasGDLE;Session.TradeSelfItems.Reset();Session.WorldObjects.Remove(Pack.Guid);
             Session.WorldObjects.Remove(Stone.Guid);Session.WorldObjects.Remove(Donor.Guid);H->Appraisals.Remove(Stone.Guid);H->Appraisals.Remove(Donor.Guid);
             P->Profile->RemoveField(TEXT("ucm_activity_failure"));Session.PendingCombatMode=0;Session.ApplyServerCombatMode(OldMode);
-        }
+        };
+        CheckInventoryDispatch();
     }
     H->RefreshAutomationData();
     {

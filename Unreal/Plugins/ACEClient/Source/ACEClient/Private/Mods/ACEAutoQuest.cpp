@@ -181,6 +181,15 @@ TConstArrayView<FCollectionSite> CollectionSites()
     // ACE landblock_instance, portal destinations and source creatures.
     // Only add sites with a traversable route in the client cell DAT.
     static const FCollectionSite Sites[]={
+        // Menhir rubble. Outside is a search area only. Resolve a live
+        // entrance by class before routing to any of the wandering portals.
+        {11151,11219,TEXT("Tiny Hive Portal"),Map(0x24bd,120.711,155.017),0x028902a5,{110,-20,-30},0x02890108,{80,-100,-78},11037},
+        {11152,11221,TEXT("Small Hive Portal"),{-77.6,48.8},0x028a023f,{110,-20,-30},0x028a0103,{111.459,-44.8755,-59.995},11038},
+        {11153,11223,TEXT("Simple Hive Portal"),{-77.6,48.8},0x028b026c,{60,-60,-6},0x028b01b0,{87.5122,-138.686,-42},11039},
+        // The portal drops into 028c0276 (open air). The first walkable
+        // sample under that position is twelve metres below in 028c024a.
+        {11154,11225,TEXT("Shallow Hive Portal"),{-77.6,48.8},0x028c024a,{90,-70,-6},0x028c0104,{30,-100,-48},11040},
+        {11155,11227,TEXT("New Hive Portal"),{-77.6,48.8},0x028d02e4,{40.4,-40.2,0},0x028d013d,{79.9927,-30,-95.9878},11041},
         {30486,2068,TEXT("Drudge Hideout"),Map(0xa9b3,5.44567,29.4682),0x019e0114,{10,-40,0},0x019e013b,{17.1094,-27.1671,6.005},30490},
         {70028,31374,TEXT("The Fazenda Caves"),Map(0x89bd,15.5763,116.117),0x003402a2,{120,-240,.005},0x00340115,{55.0641,-66.6237,-47.995},70040},
         {11738,23893,TEXT("Gromnie Clan Training Camp"),Map(0xd66b,184.83,82.0361),0x56430381,{30.2209,-71.2641,6.005},0x5643035d,{19.9643,-62.8848,-5.994},11876,{{0x5643034f,{7.9273,-49.5309,-5.994}},{0x56430358,{22.8868,-40.1284,-5.994}},{0x5643027e,{79.1377,-89.3106,-11.994}},{0x56430387,{67.7851,-30.063,-5.994}}}},
@@ -212,6 +221,8 @@ TConstArrayView<FCollectionSite> CollectionSites()
         {1532,1547,TEXT("Colier Mine"),Map(0xafc6,102.548,63.3117),0x1ae032c,{76.59,-97.36,0.0},0x1ae038f,{47.7745,-90.2968,6.0075},1523},
         {1538,1547,TEXT("Colier Mine"),Map(0xafc6,102.548,63.3117),0x1ae032c,{76.59,-97.36,0.0},0x1ae038f,{47.7745,-90.2968,6.0075},1523},
         {1248,1307,TEXT("Glenden Wood Dungeon"),Map(0xa0a4,75.6,166.0),0x1e3033d,{161.0,-150.0,0.0},0x1e301fc,{11.6683,-30.9658,0.0042},1242},
+        {1249,1307,TEXT("Glenden Wood Dungeon"),Map(0xa0a4,75.6,166.0),0x1e3033d,{161.0,-150.0,0.0},0x1e30225,{39.9072,-18.9006,0.0077},1241},
+        {1250,1307,TEXT("Glenden Wood Dungeon"),Map(0xa0a4,75.6,166.0),0x1e3033d,{161.0,-150.0,0.0},0x1e30283,{90.296,-59.2987,0.012},1243},
         {38046,1309,TEXT("Green Mire Grave"),Map(0xd85c,176.2,125.0),0x1e5020e,{80.915,-69.263,0.0},0x1e50105,{79.878,-49.0451,-30.0},0,{},1252,1264},
         {38047,1309,TEXT("Green Mire Grave"),Map(0xd85c,176.2,125.0),0x1e5020e,{80.915,-69.263,0.0},0x1e50368,{102.496,-72.2049,30.0},0,{},1251,1265},
         {1264,1309,TEXT("Green Mire Grave"),Map(0xd85c,176.2,125.0),0x1e5020e,{80.915,-69.263,0.0},0x1e50106,{79.7506,-63.7556,-29.9934},1257},
@@ -667,6 +678,7 @@ void FRun::Change(EPhase Next,double Now)
         SightId=0;DeferredSightings.Reset();
     }
     Phase=Next;WaitingAtSpawn=0;Sent=0;Attempts=0;WaitingForPortal=false;Speaker=0;PortalWCID=0;
+    Portals.Detour.Reset();Portals.RetryAt=0;Portals.PendingCorpse=0;Portals.Grid.Destination=0;
     ClosestDistance=MAX_dbl;WalkedSinceProgress=0;
     Walk.Reset();Plan.Reset();Best=MAX_dbl;LastProgress=Now;++Revision;
     Travel={};PortalCell=0;Gallery.Reset();ApproachPlanned=false;Overland=false;RetryPath=0;ExistingGateways.Reset();
@@ -704,9 +716,52 @@ bool FRun::SearchLoop(FVector2D Here,FVector2D Goal)
     const double Step=FVector2D::Distance(LastWalkPosition,Here)*240.;
     if(Step>=.5){WalkedSinceProgress+=Step;LastWalkPosition=Here;}
     // Allow a detour around a cliff. Defer the objective if we walked a
-    // full local segment back to the same spot, or a landblock without gain.
+    // full local segment back to the same spot. A continuous pass around a
+    // ridge can take nearly two blocks before it gains on the objective.
     return (WalkedSinceProgress>=72.&&FVector2D::Distance(ClosestPosition,Here)*240.<8.)||
-        WalkedSinceProgress>=192.;
+        WalkedSinceProgress>=384.;
+}
+
+bool FRun::WaypointStalled(const FJsonObject* Intent,double Now)
+{
+    // Only count active movement toward this exact waypoint. Combat, loot,
+    // buffs, recovery moves and portal detours can all interrupt a walk.
+    FString Action;
+    double Cell,X,Y;
+    if(NetworkCell||!Walk||!Intent||Plan.IsEmpty()||Sent||JumpAt||
+        !Intent->TryGetStringField(TEXT("action"),Action)||Action!=TEXT("move")||
+        !Intent->TryGetNumberField(TEXT("cell"),Cell)||!Intent->TryGetNumberField(TEXT("x"),X)||
+        !Intent->TryGetNumberField(TEXT("y"),Y)||!Walk->Equals(Map(uint32(Cell)>>16,X,Y),.0001))
+    {
+        LastWalkAttempt=0;
+        return false;
+    }
+    // Oscillating across the face of a tree is movement, but never a new
+    // best approach. A new leg or a genuine advance restarts the clock.
+    const double Distance=FVector2D::Distance(SearchPosition,*Walk)*240.;
+    if(WalkRevision!=Revision||Distance<BestWalkDistance-.35)
+    {
+        WalkRevision=Revision;
+        BestWalkDistance=Distance;
+        StalledSeconds=0;
+    }
+    else if(LastWalkAttempt>0&&Now-LastWalkAttempt<=1.)StalledSeconds+=Now-LastWalkAttempt;
+    LastWalkAttempt=Now;
+    return StalledSeconds>=(ApproachPlanned?2.5:5.);
+}
+
+bool FRun::RetryWalk(const FACEPosition& Player,double Now)
+{
+    if(!Walk||NetworkCell||Plan.IsEmpty()||WaitingForPortal||WaitingForGateway||
+       Sent||JumpAt||uint16(Player.CellId)<1||uint16(Player.CellId)>64||
+       (uint32(Player.CellId)>>16)!=Portals.Block)return false;
+    const auto Delta=(*Walk-Map(Portals.Block,Player.Location.X,Player.Location.Y))*240.;
+    if(Delta.Size()<.45||!Portals.NoteContact(Player.Location+FVector(Delta.GetSafeNormal()*1.25,0),Now))return false;
+    // Retain the current leg, exact target, and any pending quest state.
+    // Recompute only the way around this contact before trying a fallback.
+    Gallery.Reset();Walk.Reset();ApproachPlanned=false;RetryPath=0;
+    LastWalkAttempt=StalledSeconds=0;Best=MAX_dbl;++Revision;
+    return true;
 }
 
 void FRun::Track(uint32 Id,FVector2D At,double Now)
@@ -821,7 +876,7 @@ void Configure(const FQuest& Quest,const FRun& Run,FJsonObject& Profile,double H
     const auto& Seq=Run.Sequence;
     const auto* Active=Seq.Current();
     const auto* Site=Active?&Seq.Destination:(Hunt&&Quest.Offers.IsValidIndex(Run.Offer)?CollectionSite(Quest.Offers[Run.Offer].WCID):nullptr);
-    const bool Looting=Hunt&&(Quest.TrophyHunt()||(Site&&Site->Creature&&(!Site->Portal||Site->Contains(Run.NetworkCell))));
+    const bool Looting=Hunt&&((!Active&&Quest.TrophyHunt())||(Site&&Site->Creature&&(!Site->Portal||Site->Contains(Run.NetworkCell))));
     Profile.SetBoolField(TEXT("looting"),Looting);
     Profile.SetBoolField(TEXT("loot_priority"),Looting);
     Profile.SetNumberField(TEXT("loot_range"),30);
@@ -845,7 +900,7 @@ void Configure(const FQuest& Quest,const FRun& Run,FJsonObject& Profile,double H
     }
     Profile.SetArrayField(TEXT("loot_rules"),Loot);
     TSet<FString> Names;
-    if(Hunt)for(const auto& Target:Quest.Targets)
+    if(Hunt&&!Active)for(const auto& Target:Quest.Targets)
     {
         if(Names.Contains(Target.Name))continue;
         Names.Add(Target.Name);
@@ -936,6 +991,7 @@ void FACEAutoQuestState::Observe(const FString& Text,const FString& Sender,int32
                     TSet<FString> Keys;
                     for(const auto& Q:Catalog()){Keys.Add(Q.Flag);Keys.Add(Q.Counter);Keys.Add(Q.Prerequisite);Keys.Add(Q.PickupFlag());}
                     for(const auto& Site:CollectionSites())Keys.Add(ComponentFlag(Site.Item));
+                    for(const auto& Boon:Palenqual::Boons())Keys.Add(Boon.Timer);
                     Keys.Add(ComponentFlag(9098));
                     for(uint32 Item:Tower::Pickups)Keys.Add(ComponentFlag(Item));
                     Keys.Add(TEXT("jondorturnin"));
@@ -954,11 +1010,23 @@ void FACEAutoQuestState::Observe(const FString& Text,const FString& Sender,int32
     }
     if(!Running||Run.Failed||Run.Reward)return;
     const auto& Q=Catalog()[Run.Index];
+    if(Run.WaitingForPortal&&Run.PortalWCID==Timaru::Keeper&&Type==ACEChatMessageType::Tell&&
+       Sender==TEXT("Aun Firanauri the Gate Keeper")&&Text.Contains(TEXT("Zhtufu, bahka!")))
+    {
+        Run.Failed=true;Status=TEXT("Aun Firanauri refused entry to Timaru. Check your quest access.");
+        return;
+    }
     if(Run.Phase==EPhase::Hunt)
     {
         if(const auto* Step=Run.Sequence.Current();Step&&Step->Contact)
         {
             const auto& Visit=*Step->Contact;
+            if(Visit.NPC==24053&&Run.Sequence.Pending&&Run.Speaker&&Type==ACEChatMessageType::Tell&&
+               Sender==Visit.Name&&Text.Contains(TEXT("You are selfless")))
+            {
+                Run.Failed=true;Status=TEXT("Aun Ngationa returned the rubble. Refresh quest timers.");
+                return;
+            }
             if(Q.Research()&&Run.Sequence.Pending&&Run.Speaker&&Type==ACEChatMessageType::Tell&&
                Sender==Visit.Name&&(Text.Contains(Q.Refused)||Text.Contains(TEXT("I do not know you"))||
                Text.Contains(TEXT("I have no time for you"))))

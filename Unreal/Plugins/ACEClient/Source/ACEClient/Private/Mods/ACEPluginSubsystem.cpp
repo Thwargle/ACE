@@ -2004,6 +2004,43 @@ bool UACEPluginSubsystem::Tick(float)
         }
         if(PC&&!PC->IsUseApproachActive())UseApproachOwner.Empty();
         const bool QuestRun=P->Id==TEXT("ucm")&&AutoQuest&&AutoQuest->Running;
+        // A server charge can follow a monster across a portal after a
+        // safe attack request. A corpse approach can also outlive a spawn.
+        // Recheck before the busy gates, only for UCM's own approaches.
+        if(QuestRun&&PC&&PC->IsUseApproachActive()&&C->GetSession()&&!PC->IsWorldTransitionActive())
+        {
+            const int32 Charge=PC->GetCombatApproachTarget();
+            const bool Loot=CanPauseLootApproach(*P)&&PC->IsApproachingObject(P->WaitItem);
+            const int32 Id=Loot?P->WaitItem:((Charge==CombatTarget||Charge==PhysicalAttackTarget)?Charge:0);
+            if(const auto* Target=Id?C->FindWorldObject(Id):nullptr;Target&&Target->bHasPosition)
+            {
+                auto& Run=AutoQuest->Run;
+                const auto From=WaypointPlayerPosition();
+                Run.Portals.Refresh(From,C->GetSession()->GetWorldObjects(),GetGameInstance()->GetSubsystem<UACEDatSubsystem>());
+                if(Run.Portals.Grid.Blocks(From.Location,Run.Portals.Local(Target->Position)))
+                {
+                    if(Loot)
+                    {
+                        if(!Run.Rares.Corpse)
+                        {
+                            Run.Portals.PendingCorpse=Id;
+                            Run.Portals.CorpseUntil=P->ActionSentAt+20.;
+                        }
+                        auto Pause=MakeShared<FJsonObject>();
+                        Pause->SetStringField(TEXT("action"),TEXT("pause_loot_approach"));
+                        Execute(*P,Pause);
+                        Run.Rares.RetryAt=0;
+                    }
+                    else
+                    {
+                        C->GetSession()->SendCancelAttack();ReleaseCombatTarget(Id);C->StopMovement();
+                    }
+                    ScheduleDecisionWake(FPlatformTime::Seconds());
+                    continue;
+                }
+                ScheduleDecisionWake(FPlatformTime::Seconds()+.05);
+            }
+        }
         // UCM normally polls active approaches to interrupt them for combat.
         // A confirmed rare pickup must not submit a second Use while walking.
         if(QuestRun&&AutoQuest->Run.Rares.Corpse&&CanPauseLootApproach(*P))continue;
@@ -2068,7 +2105,20 @@ bool UACEPluginSubsystem::Tick(float)
             Stop(P->Id,AutoQuest->Status);
             continue;
         }
+        if(QuestRun&&AutoQuest->Run.Portals.PendingCorpse)PolicySnapshot->SetBoolField(TEXT("loot_approaching"),true);
         if (!Intent&&!P->VM->Step(PolicySnapshot, TickProfile, Intent, Error, P->bBundledUCM)) { Stop(P->Id, TEXT("Script error: ") + Error); continue; }
+        if(QuestRun&&C->GetSession()&&(!AutoQuest->Run.NetworkCell||AutoQuest->Run.Portals.PendingCorpse))
+        {
+            auto& Run=AutoQuest->Run;
+            auto& Portals=Run.Portals;
+            const auto From=WaypointPlayerPosition();
+            Portals.Steer(From,C->GetSession()->GetWorldObjects(),GetGameInstance()->GetSubsystem<UACEDatSubsystem>(),
+                FPlatformTime::Seconds(),C->GetOpenExternalContainerGuid(),Run.Rares,Intent);
+            if(MovementOwner==P->Id&&!FaceHeading&&Portals.Grid.Blocks(Portals.Local(From),Portals.Local(MoveTarget)))
+            {
+                MovementOwner.Empty();MoveExpires=0;
+            }
+        }
 #if !UE_BUILD_SHIPPING
         if(QuestRun&&Intent)
         {
@@ -2098,9 +2148,11 @@ bool UACEPluginSubsystem::Tick(float)
             }
         }
 #endif
-        if(QuestRun&&Intent&&String(Intent,TEXT("action"))==TEXT("pause_navigation"))
+        const bool Stalled=QuestRun&&AutoQuest->Run.WaypointStalled(Intent.Get(),FPlatformTime::Seconds());
+        if(Stalled||(QuestRun&&Intent&&String(Intent,TEXT("action"))==TEXT("pause_navigation")))
         {
-            if(String(Intent,TEXT("status")).Contains(TEXT("route obstructed"))&&AutoQuest->Run.RecoverBlockedRoute())
+            if((Stalled||String(Intent,TEXT("status")).Contains(TEXT("route obstructed")))&&
+               (AutoQuest->Run.RetryWalk(WaypointPlayerPosition(),FPlatformTime::Seconds())||AutoQuest->Run.RecoverBlockedRoute()))
             {
                 MovementOwner.Empty();MoveExpires=0;FaceHeading.Reset();
                 AutoQuest->Status=TEXT("Route blocked. Looking for another way out...");
@@ -2176,6 +2228,49 @@ void UACEPluginSubsystem::ReportActivityFailure(FACEClientPlugin& P, const TShar
     }
     P.NextAction=0;P.NextDecision=0;
 }
+void ACEAutoQuest::FOutdoorPortals::Steer(const FACEPosition& Player,const TMap<int32,FACEWorldObject>& World,
+    UACEDatSubsystem* Dat,double Now,int32 Open,FRareLoot& Rares,TSharedPtr<FJsonObject>& Intent)
+{
+    const FString Action=String(Intent,TEXT("action"));
+    // UCM requests Open once and then waits up to 20 seconds for a receipt.
+    // Keep the original request while rounding the portal. Combat can still
+    // interrupt, and only a real open can satisfy the pending pickup.
+    if(PendingCorpse&&(Now>=CorpseUntil||Open||Rares.Corpse||!World.Contains(PendingCorpse)||
+        Action==TEXT("pause_loot_approach")||Action==TEXT("open_corpse")))PendingCorpse=0;
+    bool Waiting=false;
+    const bool Resume=PendingCorpse&&Action.IsEmpty()&&Intent&&Intent->TryGetBoolField(TEXT("continue_work"),Waiting)&&Waiting;
+    const bool Loot=Resume||Action==TEXT("open_corpse");
+    const bool Melee=Action==TEXT("attack")&&Guid(Intent,TEXT("mode"),2)==2;
+    const int32 Target=Resume?PendingCorpse:Guid(Intent,Loot?TEXT("item"):TEXT("target"));
+    FACEPosition To;
+    if(Action==TEXT("move"))
+    {
+        To.CellId=Guid(Intent,TEXT("cell"));
+        To.Location=FVector(Number(Intent,TEXT("x")),Number(Intent,TEXT("y")),Number(Intent,TEXT("z")));
+    }
+    else if(Loot||Melee)
+    {
+        const auto* Object=World.Find(Target);
+        if(!Object||!Object->bHasPosition||(Loot&&!Object->IsCorpse()))return;
+        To=Object->Position;
+    }
+    else return;
+    // Never borrow a travel leg's exemption to chase a mob or loot.
+    if(Loot||Melee||Target)Grid.Destination=0;
+    if(Redirect(Player,To,Dat,Now,Intent))
+    {
+        if(Loot&&Rares.Corpse)Rares.RetryAt=0;
+        else if(Loot&&!Resume){PendingCorpse=Target;CorpseUntil=Now+20.;}
+    }
+    else if(Resume)
+    {
+        Intent=MakeShared<FJsonObject>();
+        Intent->SetStringField(TEXT("action"),TEXT("open_corpse"));
+        Intent->SetNumberField(TEXT("item"),uint32(PendingCorpse));
+        PendingCorpse=0;
+    }
+}
+
 void UACEPluginSubsystem::Execute(FACEClientPlugin& P, const TSharedPtr<FJsonObject>& I)
 {
     if(CompanionReadBatch)CompanionReadBatch->Reset();

@@ -1999,8 +1999,11 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
                 const auto Steps=ACEAutoQuest::Catalog()[Run.Index].Gates;
                 const auto* Task=Run.Sequence.Current();
                 const auto* Step=Run.Sequence.Lever;
-                if(!Step&&Task&&Task->Kind==ACEAutoQuest::ETask::Gate&&Steps.IsValidIndex(Task->Target))
-                    Step=&Steps[Task->Target];
+                if(!Step&&Task&&Task->Kind==ACEAutoQuest::ETask::Gate)
+                {
+                    Step=Task->Mechanism;
+                    if(!Step&&Steps.IsValidIndex(Task->Target))Step=&Steps[Task->Target];
+                }
                 if(!Step||Step->Pressure||Id!=int32(Step->SwitchId)||Item.WeenieClassId!=Step->SwitchClass||
                     N(I,TEXT("linked_gate"))!=Step->GateId||
                     ACEAutoQuest::GateState(*Step,C->GetSession()->GetWorldObjects())!=ACEAutoQuest::EGateState::Closed)return true;

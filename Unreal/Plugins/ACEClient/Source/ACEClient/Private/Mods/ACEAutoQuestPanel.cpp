@@ -23,6 +23,7 @@ public:
         Style=FACEPluginStyle::Use(Host.Get(),TEXT("autoquest"));
         Host->RefreshAutoQuestTimers();
         State=Host->AutoQuest;
+        LoadFetishes(true);
         const FLinearColor QuestGold(1.f,.76f,.25f),QuestMuted(.85f,.81f,.72f);
         ChildSlot[SNew(SBorder).BorderImage(&Style->Background).Padding(12)[SNew(SVerticalBox)
             +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)[SNew(SHorizontalBox)
@@ -45,11 +46,13 @@ public:
                 [SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",13)).AutoWrapText(true)
                     .Text_Lambda([this]{return OfferText(State->SelectedOffer);})]]
             +SVerticalBox::Slot().FillHeight(1).Padding(0,8)[SNew(SScrollBox)
+                +SScrollBox::Slot()[FetishPicker()]
                 +SScrollBox::Slot()[SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",13))
                     .AutoWrapText(true).ColorAndOpacity(QuestMuted).Text_Lambda([this]
                     {
                         const auto* Q=Selected();
                         if(!Q)return FText::FromString(TEXT("Search by quest, monster or contact. UCM runs the route and stops after a confirmed reward."));
+                        if(Q->PalenqualWeapon())return FText::FromString(TEXT("Uses an unfinished weapon from your packs or hunts Hea Temenua for the base. Collects missing rubble, trades with Aun Ngationa and permanently attaches the three fetishes."));
                         if(!Q->Gates.IsEmpty())return FText::FromString(TEXT("Level 40+. Find the crest, get Yalik's key and solve the tower. Bring pack space, enough Jump for broken stairs and a Facility Hub Portal Gem. This trades both journals and spends all three tassels on Ufet's rewards."));
                         FString Steps;
                         if(Q->Offers.IsEmpty())Steps=FString::Printf(TEXT("Speak to %s, get %d kills and return for the reward."),*Q->Contact,Q->Required);
@@ -172,6 +175,51 @@ private:
     TSharedPtr<FACEPluginStyle> Style;
     TSharedPtr<SComboButton> Picker,OfferPicker;
     TSharedPtr<SScrollBox> Rows,OfferRows;
+    uint32 Attached=0;
+    void LoadFetishes(bool Reopening=false)
+    {
+        const auto* Q=Selected();
+        Attached=Q&&Q->PalenqualWeapon()?State->WeaponStock(Q->ProducedItem()).Attached:0;
+        if(!State->Running&&(!Reopening||(State->SelectedFetishes&Attached)!=Attached))
+            State->SelectedFetishes=Attached;
+    }
+    TSharedRef<SWidget> FetishPicker()
+    {
+        using namespace ACEAutoQuest;
+        auto Choices=SNew(SVerticalBox).Visibility_Lambda([this]
+            {return Selected()&&Selected()->PalenqualWeapon()?EVisibility::Visible:EVisibility::Collapsed;});
+        Choices->AddSlot().AutoHeight().Padding(0,0,0,3)
+            [SNew(SACEPluginText).ColorAndOpacity(FLinearColor(1.f,.76f,.25f)).Text_Lambda([this]
+            {return FText::FromString(FString::Printf(TEXT("Tumerok fetishes   %d / 3"),FPlatformMath::CountBits(State->SelectedFetishes)));})];
+        for(int32 I=0;I<Palenqual::Boons().Num();++I)
+        {
+            const uint32 Bit=1u<<I;
+            Choices->AddSlot().AutoHeight().Padding(0,1)
+                [SNew(SCheckBox).Style(&Style->Check)
+                .Tag(FName(*FString::Printf(TEXT("AutoQuest.Fetish.%s"),Palenqual::Boons()[I].Name)))
+                .IsEnabled_Lambda([this,Bit]{return !State->Running&&!(Attached&Bit)&&
+                    ((State->SelectedFetishes&Bit)||FPlatformMath::CountBits(State->SelectedFetishes)<3);})
+                .IsChecked_Lambda([this,Bit]{return (State->SelectedFetishes&Bit)?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
+                .OnCheckStateChanged_Lambda([this,Bit](ECheckBoxState Value)
+                {
+                    if(State->Running||(Attached&Bit))return;
+                    if(Value!=ECheckBoxState::Checked)State->SelectedFetishes&=~Bit;
+                    else if(FPlatformMath::CountBits(State->SelectedFetishes)<3)State->SelectedFetishes|=Bit;
+                    State->Status.Reset();
+                })
+                [SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",13)).AutoWrapText(true)
+                    .Text_Lambda([this,I,Bit]
+                    {
+                        const auto* Q=Selected();
+                        if(!Q||!Q->PalenqualWeapon())return FText::GetEmpty();
+                        const auto& B=Palenqual::Boons()[I];
+                        const FString Detail=(Attached&Bit)?FString(TEXT("attached")):
+                            FString::Printf(TEXT("%s %d+"),*FString(CollectionSite(B.Trade.Input)->Entrance).Replace(TEXT(" Portal"),TEXT("")),B.Level);
+                        return FText::FromString(FString::Printf(TEXT("%s   •   %s   •   %s"),B.Name,B.Effect[Q->ProducedItem()-11238],*Detail));
+                    })]];
+        }
+        return Choices;
+    }
     const ACEAutoQuest::FQuest* Selected() const
     {
         const auto& All=ACEAutoQuest::Catalog();
@@ -182,6 +230,7 @@ private:
         if(Host.IsValid()&&!State->Running&&Host->AutoQuestRestriction(Index,false).IsEmpty())
         {
             State->Selected=Index;
+            LoadFetishes();
             State->SelectedOffer=Selected()->Offers.Num()>1?INDEX_NONE:0;
             State->Status.Empty();Picker->SetIsOpen(false);
         }
@@ -244,6 +293,7 @@ private:
             const auto& Q=All[I];
             FString Search=Q.Name+TEXT(" ")+Q.DisplayName()+TEXT(" ")+Q.Guide+TEXT(" ")+Q.Contact+TEXT(" ")+Q.StartArea;
             if(Q.HubCell)Search+=TEXT(" Facility Hub Quests");
+            if(Q.PalenqualWeapon())Search+=TEXT(" Tumerok fetishes Menhir Rubble Aun Ngationa Tonk Storm Siraluun Carenzi Timaru Olthoi Noble Hive");
             for(const auto& Visit:Q.Contacts)
             {
                 Search+=FString(TEXT(" "))+Visit.Name;

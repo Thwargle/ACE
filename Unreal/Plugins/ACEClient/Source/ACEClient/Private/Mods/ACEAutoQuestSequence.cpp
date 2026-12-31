@@ -5,6 +5,9 @@ namespace ACEAutoQuest
 FString ComponentName(uint32 Id)
 {
     // Use the same exact names for crafting, loot and final exchanges.
+    if(Id>=11151&&Id<=11155)return TEXT("Rubble");
+    if(Id>=11232&&Id<=11236)return FString(Palenqual::Boons()[Id-11232].Name)+TEXT(" Totem");
+    if(Id>=11238&&Id<=11315)return Palenqual::WeaponName(Id);
     if(Id>=11737&&Id<=11790)
     {
         static const FQuest* Recruiter=Catalog().FindByPredicate([](const FQuest& Q)
@@ -78,7 +81,7 @@ FString ComponentName(uint32 Id)
         case 5126:return TEXT("Bottle of Water");
         case 5168:case 5169:case 5170:case 5171:return TEXT("Congratulations");
         case 5172:case 5173:return TEXT("Thank You Note");
-        case 1248:return TEXT("Key");
+        case 1248:case 1249:case 1250:return TEXT("Key");
         case 1264:return TEXT("Key");
         case 1265:return TEXT("Key");
         case 1266:return TEXT("Key");
@@ -166,6 +169,7 @@ FString ComponentName(uint32 Id)
 
 FString ComponentFlag(uint32 Id)
 {
+    if(Id>=11151&&Id<=11155)return FString::Printf(TEXT("menhirrubble%cpickup"),'a'+int32(Id-11151));
     switch(Id)
     {
         case 25977:return TEXT("pickedupzharalimemblem");
@@ -291,6 +295,7 @@ void FSequence::Advance()
     ++Cursor;
     Pending=NextUse=0;Confirmed=false;SourceGuid=TargetGuid=Before=0;
     Destination={};Objective={};Gate=0;UsedGate=0;Lever=nullptr;
+    HivePortal=0;
 }
 
 // Compile the remaining work from the selected reward and available pack
@@ -541,9 +546,41 @@ void FSequence::Plan(int32 Index,int32 Offer,const TMap<uint32,int32>& Owned,uin
         Collect(1532);
         if(!Have(1537)){Collect(1538);Collect(1537);}
     }
-    if((Goal==5016||Goal==5017)&&!Have(5021)&&(Cell>>16)!=0x13b)
-        Steps.Add({ETask::Visit,5021,1,0,5024});
-    if(Goal==42121)Collect(1248);
+    if((Goal==5016||Goal==5017)&&!Have(Goal))
+    {
+        // landblock_instance_link 7642-45. The wall switch INSIDE the
+        // middle room opens the entrance from the wrong side for this run.
+        static const FGateStep Controls[]={
+            {TEXT("Unlock the cellar"),0x013b0331,{60,-64.75},0x7013b052,5018,0x7013b052,5018,5021,0,false,-3.},
+            // The path to the west lever already visits the -18 m floor.
+            {TEXT("West lever"),0x013b0286,{33.9798,-80.0793},0x7013b034,2609,0x7013b028,2180,0,-12,false,-19.},
+            {TEXT("East lever"),0x013b0173,{80.2854,-19.9364},0x7013b013,2609,0x7013b00f,2179,0,-60,false,-63.},
+            {TEXT("South room lever"),0x013b0142,{30.1213,-49.2566},0x7013b00d,2609,0x7013b007,2179,0,-60,false,-63.}
+        };
+        if((Cell>>16)==0x8a02)
+        {
+            static const FContactStep Briefing{42130,TEXT("Warden"),0x8a0201dd,{81.6112,-73.6649,.005},0,0,
+                TEXT("Return to me with the Dull Dagger or the Dagger of Tikola")};
+            FTask Speak{ETask::Visit,0,1,0,42130};
+            Speak.Contact=&Briefing;Steps.Add(Speak);
+        }
+        if(!Have(5021)&&(Cell>>16)!=0x13b)
+            Steps.Add({ETask::Visit,5021,1,0,5024});
+        for(const auto& Control:Controls)
+        {
+            FTask Open{ETask::Gate,0};
+            Open.Mechanism=&Control;
+            Steps.Add(Open);
+        }
+    }
+    // Each successive prisoner carries the key for the next wing.
+    // The ogre's fourth key (1247) is for the optional treasure chest.
+    if(Goal==42121&&!Have(Goal)&&!Have(1250))
+    {
+        if(!Have(1249))Collect(1248);
+        Collect(1249);
+        Collect(1250);
+    }
     if(Goal==2018||Goal==2019)
         if(!Have(2193))Steps.Add({ETask::Purchase,2193,1,0,2047});
     if(Goal==38047){Collect(1265);Collect(1267);}

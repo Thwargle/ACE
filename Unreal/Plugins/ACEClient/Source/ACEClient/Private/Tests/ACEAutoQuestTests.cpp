@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Mods/ACEAutoQuest.h"
+#include "Mods/ACEAutoCraft.h"
 #include "Mods/ACEDungeonPath.h"
 #include "ACEDatSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -767,11 +768,276 @@ bool FACEAutoQuestRareTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestPalenqualTest,"ACE.Plugins.AutoQuest.Palenqual",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestPalenqualTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    ACEAutoCraft::FCatalog Recipes;
+    if(!TestTrue(TEXT("Load ACE cookbook"),Recipes.Load(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->
+        GetBaseDir()/TEXT("ClientMods/autocraft/catalog.json"))))return false;
+    int32 Options=0,Resumes=0;
+    FSequence Seq;
+    for(const auto& Q:Catalog())if(Q.PalenqualWeapon())
+    {
+        const auto Base=Q.ProducedItem();
+        for(uint32 Mask=0;Mask<32;++Mask)
+        {
+            const bool Valid=FPlatformMath::CountBits(Mask)==3;
+            TestEqual(TEXT("Require three choices"),Palenqual::Plan(Seq,Base,Mask,{},275,{},100).IsEmpty(),Valid);
+            if(!Valid)continue;
+            ++Options;
+            TestEqual(TEXT("Three hunts, trades and crafts"),Seq.Steps.Num(),9);
+            TSet<uint32> Ingredients;
+            for(const auto& Task:Seq.Steps)
+            {
+                if(Task.Kind==ETask::Collect)TestTrue(TEXT("Rubble source mapped"),CollectionSite(Task.Output)!=nullptr);
+                if(Task.Kind==ETask::Exchange)TestTrue(TEXT("Trade correct rubble with Ngationa"),
+                    Task.Contact&&Task.Target==24053&&Ingredients.Contains(Task.Source)&&Task.Source+Task.Output==22387);
+                Ingredients.Add(Task.Output);
+            }
+            for(uint32 Prior=0;Prior<32;++Prior)
+            {
+                if((Prior&Mask)!=Prior||Prior==Mask)continue;
+                Palenqual::FStock Stock;
+                uint32 Target=Palenqual::Weapon(Base,Prior);
+                Stock.Add(Base,Target,71);
+                Stock.Add(Base,Seq.FinishedWeapon,72);
+                TestEqual(TEXT("Exact partial variant"),Stock.Attached,Prior);
+                Stock.Totems=Mask;
+                const auto Reason=Palenqual::Plan(Seq,Base,Mask,Stock,1,{},100);
+                if(Prior==24&&Mask==28)
+                {
+                    TestTrue(TEXT("Refuse inconsistent ACE recipe"),!Reason.IsEmpty()&&!Seq.Current());
+                    continue;
+                }
+                if(!TestTrue(*Q.Name,Reason.IsEmpty()&&Seq.WeaponGuid==71))return false;
+                ++Resumes;
+                TestEqual(TEXT("Only remaining upgrades"),Seq.Steps.Num(),3-FPlatformMath::CountBits(Prior));
+                for(const FTask& Task:Seq.Steps)
+                {
+                    TestTrue(TEXT("Only use a selected totem"),Task.Kind==ETask::Combine&&Task.Target==Target&&Ingredients.Contains(Task.Source));
+                    TestTrue(TEXT("Exact ACE recipe"),Recipes.Recipes.ContainsByPredicate([&](const auto& Recipe)
+                    {return Recipe.Source==Task.Source&&Recipe.Target==Task.Target&&Recipe.Output==Task.Output&&
+                        Recipe.Skill==0&&Recipe.SourceCount==1&&Recipe.TargetCount==1;}));
+                    TestEqual(TEXT("Same weapon family"),ComponentName(Task.Output),Q.Name);
+                    Target=Task.Output;
+                }
+                TestEqual(TEXT("Verified final class"),Target,Seq.FinishedWeapon);
+            }
+        }
+    }
+    TestEqual(TEXT("All weapon selections"),Options,30);
+    TestEqual(TEXT("Safe resume states"),Resumes,207);
+    Palenqual::FStock Stock;
+    Stock.Add(11238,11238,15);
+    TMap<FString,FStamp> Timers;
+    Timers.Add(TEXT("hareltahkill1"),{1,-1,95,72000});
+    Timers.Add(TEXT("menhirrubbleepickup"),{1,-1,95,72000});
+    TestFalse(TEXT("Missing rubble on cooldown"),Palenqual::Plan(Seq,11238,7,Stock,275,Timers,100).IsEmpty());
+    Stock.Add(11238,11155,16);
+    TestTrue(TEXT("Have rubble, skip level 70 hive and pickup timer"),Palenqual::Plan(Seq,11238,7,Stock,60,Timers,100).IsEmpty());
+    Timers.Add(TEXT("ringquest02"),{1,-1,95,72000});
+    TestFalse(TEXT("Turn-in timer checked separately"),Palenqual::Plan(Seq,11238,7,Stock,60,Timers,100).IsEmpty());
+    Stock.Add(11238,11232,17);
+    TestTrue(TEXT("Have totem, skip turn-in timer"),Palenqual::Plan(Seq,11238,7,Stock,60,Timers,100).IsEmpty()&&Seq.Steps.Num()==7);
+    Stock.Add(11238,11245,18);
+    TestFalse(TEXT("No arbitrary duplicate choice"),Palenqual::Plan(Seq,11238,7,Stock,275,{},100).IsEmpty());
+    FRun Run;
+    Run.Phase=EPhase::Hunt;
+    Run.Index=Catalog().IndexOfByPredicate([](const FQuest& Q){return Q.ProducedItem()==11238;});
+    FACEPosition Here;
+    Here.CellId=0x20ba0011;Here.Location=FVector(71.8,.06,90);
+    TMap<int32,FACEWorldObject> Nearby;
+    auto Portal=[&](int32 Id,uint32 Rubble,double X)
+    {
+        const auto& Site=*CollectionSite(Rubble);
+        auto& O=Nearby.FindOrAdd(Id);
+        O.Guid=Id;O.ItemType=ACEItemType::Portal;O.Name=Site.Entrance;
+        O.WeenieClassId=Site.Portal;O.bHasPosition=true;O.Position=Here;O.Position.Location.X=X;
+    };
+    Palenqual::Plan(Run.Sequence,11238,7,{},275,{},100);
+    Portal(10,11151,73.);
+    Run.LocateHive(Here,Nearby,10.);
+    TestTrue(TEXT("Do not enter a nearby unselected hive"),Run.Plan.IsEmpty());
+    Portal(12,11153,84.);
+    Run.Patrolling=true;
+    Run.LocateHive(Here,Nearby,11.);
+    TestTrue(TEXT("Take the visible selected hive before the first scheduled one"),
+        Run.Sequence.Current()&&Run.Sequence.Current()->Output==11153&&Run.PortalWCID==11223&&
+        Run.Sequence.HivePortal==12&&!Run.Patrolling&&Run.Travel.Destination==0x028b026c);
+    Nearby.Remove(12);
+    Run.LocateHive(Here,Nearby,12.);
+    TestTrue(TEXT("Do not walk into a despawned hive"),Run.Plan.IsEmpty()&&!Run.Sequence.HivePortal);
+    Here.CellId=0x028c0276;
+    Run.LocateHive(Here,Nearby,13.);
+    TestTrue(TEXT("Resume inside a requested hive"),Run.Sequence.Current()&&Run.Sequence.Current()->Output==11154);
+    TestTrue(TEXT("Do not reorder trades and combinations"),Run.Sequence.Steps[3].Source==11155&&
+        Run.Sequence.Steps[6].Target==11238);
+    const auto& Trade=Palenqual::Boons()[0].Trade;
+    FACEAutoQuestState A;
+    A.Running=true;A.Run=Run;A.Run.Sequence.Cursor=3;A.Run.Sequence.Pending=13.;A.Run.Speaker=14;
+    A.Observe(TEXT("heal the stones in the northwest."),Trade.Name,ACEChatMessageType::Tell,14.);
+    TestFalse(TEXT("Wrong ring response ignored"),A.Run.Sequence.Confirmed);
+    A.Observe(Trade.Reply,Trade.Name,ACEChatMessageType::Tell,15.);
+    TestTrue(TEXT("Selected ring response accepted"),A.Run.Sequence.Confirmed);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestTimaruTest,"ACE.Plugins.AutoQuest.Timaru",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestTimaruTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    FACEPosition Base,Village;
+    Base.CellId=0x1db60016;Base.Location=FVector(71.387,134.291,90.010);
+    Village.CellId=0x1db60106;Village.Location=FVector(188.83,128.1,120.005);
+    int32 Choices=0;
+    for(const auto& Q:Catalog())if(Q.Matches(10951))
+    {
+        ++Choices;
+        TestTrue(TEXT("Town Network arrives below the village"),Timaru::NeedsPassage(Q,Base));
+        TestFalse(TEXT("Once in Timaru go straight to the recipient"),Timaru::NeedsPassage(Q,Village));
+    }
+    TestEqual(TEXT("All Hea Totem exchanges need Timaru"),Choices,3);
+    FACEPosition Beside=Base;
+    Beside.CellId=0x1db6001e;Beside.Location=FVector(75.595,134.562,90.005);
+    const double Range=FVector2D::Distance(FVector2D(Beside.Location),FVector2D(76.6208,134.649));
+    TestTrue(TEXT("Talk from the edge of the gatekeeper's collision"),WithinTalkRange(Beside,0x1db60020,Range,90.006));
+    TestFalse(TEXT("No interaction through a floor"),WithinTalkRange(Beside,0x1db6001e,Range,120.005));
+    TestFalse(TEXT("Walk through the door first"),WithinTalkRange(Beside,0x1db60106,Range,90.006));
+    TestTrue(TEXT("Use the selected recipient from inside his room"),WithinTalkRange(Village,0x1db60106,1.2,120.005));
+    FString Directory=TEXT("C:/Turbine/Asheron's Call");
+    FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
+    if(!FPaths::FileExists(Directory/TEXT("client_cell_1.dat")))return true;
+    auto* Dat=NewObject<UACEDatSubsystem>(NewObject<UGameInstance>());
+    if(!TestTrue(TEXT("Read Timaru"),Dat->LoadDatDirectory(Directory)))return false;
+    for(uint32 X=0x1c;X<=0x1f;++X)for(uint32 Y=0xb5;Y<=0xb7;++Y)
+        if(!TestNotNull(TEXT("Timaru landblock"),Dat->GetOrBuildLandblockMesh((X<<24)|(Y<<16))))return false;
+    TArray<FVector> VillagePath;
+    const FVector2D Network(181.401,93.5886);
+    TestTrue(TEXT("Leave the reward tent for Town Network inside the stockade"),ACEDungeonPath::Approach(Dat,
+        Village.CellId,Village.Location,Network,120.198,VillagePath,false,nullptr,Network,0x1db6003c)&&!VillagePath.IsEmpty());
+    const auto& Ngationa=Palenqual::Boons()[0].Trade;
+    TestTrue(TEXT("Reach Ngationa inside the tent"),ACEDungeonPath::Approach(Dat,Village.CellId,
+        Village.Location,FVector2D(Ngationa.Point),Ngationa.Point.Z,VillagePath,false,nullptr,
+        FVector2D(Ngationa.Point),Ngationa.Cell)&&!VillagePath.IsEmpty());
+    for(FVector At:{Base.Location,FVector(192.+72.987,129.107,90.006)})
+    {
+        const FVector2D Gate(76.6208,134.649);
+        for(int I=0;I<12&&FVector2D::Distance(FVector2D(At),Gate)>2.;++I)
+        {
+            const bool Far=FVector2D::Distance(FVector2D(At),Gate)>76.;
+            const auto Goal=Far?FVector2D(At)+(Gate-FVector2D(At)).GetClampedToMaxSize(72.):Gate;
+            TArray<FVector> Points;
+            if(!TestTrue(TEXT("Route to Firanauri"),ACEDungeonPath::Approach(Dat,Base.CellId,At,
+                Goal,Far?TOptional<double>():TOptional<double>(90.006),Points,Far,nullptr,Gate)&&!Points.IsEmpty()))break;
+            At=Points.Last();
+        }
+        TestTrue(*FString::Printf(TEXT("Reach the keeper from below Timaru, ended at %s"),*At.ToString()),
+            FVector2D::Distance(FVector2D(At),Gate)<9.&&FMath::Abs(At.Z-90.)<1.);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestMountainTest,"ACE.Plugins.AutoQuest.MountainCorner",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestMountainTest::RunTest(const FString&)
+{
+    FString Directory=TEXT("C:/Turbine/Asheron's Call");
+    FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
+    if(!FPaths::FileExists(Directory/TEXT("client_cell_1.dat")))return true;
+    auto* Dat=NewObject<UACEDatSubsystem>(NewObject<UGameInstance>());
+    if(!TestTrue(TEXT("Read plateau terrain"),Dat->LoadDatDirectory(Directory)))return false;
+    for(uint32 X=0x18;X<=0x19;++X)for(uint32 Y=0xbb;Y<=0xbc;++Y)
+        if(!TestNotNull(TEXT("Marae landblock"),Dat->GetOrBuildLandblockMesh((X<<24)|(Y<<16))))return false;
+    if(!TestNotNull(TEXT("Tree terrain"),Dat->GetOrBuildLandblockMesh(0x1ab60000)))return false;
+    // The 1AB6 tree comes from RegionDesc, not the landblock's object list.
+    // Setup 02000246 has an 85 cm trunk scaled to 1.387 by its placement.
+    for(FVector2D Goal:{FVector2D(55.5,15.5),FVector2D(65,24)})
+    {
+        FVector At(48.011,8.283,70.793);
+        TArray<FVector> Points;
+        if(TestTrue(TEXT("Route around generated flora"),ACEDungeonPath::Approach(
+            Dat,0x1ab60011,At,Goal,{},Points,true)&&!Points.IsEmpty()))
+        {
+            for(const auto& P:Points)
+            {
+                const FVector Tree(56.206,15.589,0.);
+                TestTrue(TEXT("Steer clear of the scaled trunk"),FMath::PointDistToSegmentSquared(Tree,
+                    FVector(At.X,At.Y,0.),FVector(P.X,P.Y,0.))>FMath::Square(.85*1.387+.48));
+                At=P;
+            }
+        }
+    }
+    // Two more live stalls. The player can already be touching both
+    // cylinders in 24B9 when the route starts or a leg is retried.
+    if(!TestNotNull(TEXT("Scenery cluster"),Dat->GetOrBuildLandblockMesh(0x24b90000))||
+       !TestNotNull(TEXT("Adjacent scenery"),Dat->GetOrBuildLandblockMesh(0x23b90000)))return false;
+    for(FVector At:{FVector(127.030,34.347,122.006),FVector(122.501,27.405,122.005)})
+    {
+        TArray<FVector> Points;
+        const FVector2D Goal(78,26);
+        if(!TestTrue(TEXT("Escape between the two trees"),ACEDungeonPath::Approach(
+            Dat,0x24b9002a,At,Goal,{},Points,true)&&!Points.IsEmpty()))continue;
+        for(const auto& P:Points)
+        {
+            for(const auto& Trunk:{FVector(120.975,28.573,1.218*1.182),FVector(122.475,25.695,1.148*1.073)})
+            {
+                const FVector Base(Trunk.X,Trunk.Y,0.);
+                const double Gap=FMath::Min(FVector::Dist2D(Base,At),Trunk.Z+.48);
+                TestTrue(TEXT("No shortcut through either tree"),FMath::PointDistToSegmentSquared(
+                    Base,FVector(At.X,At.Y,0.),FVector(P.X,P.Y,0.))>=FMath::Square(Gap-.01));
+            }
+            At=P;
+        }
+        TestTrue(TEXT("Continue past the cluster"),FVector2D::Distance(FVector2D(At),Goal)<2.);
+    }
+    // Recorded on Coldeve. North and south walkable faces meet only at
+    // (168,168). The intervening triangle at (168.5,167.75) is too steep.
+    for(FVector At:{FVector(171.201,188.471,192.030),FVector(168.500,168.011,198.501)})
+    {
+        const FVector2D Goal(108,84);
+        TArray<FVector> Points;
+        for(int I=0;I<16&&FVector2D::Distance(FVector2D(At),Goal)>28.;++I)
+        {
+            const auto Aim=FVector2D(At)+(Goal-FVector2D(At)).GetClampedToMaxSize(72.);
+            if(!TestTrue(TEXT("Find a pass on the plateau"),ACEDungeonPath::Approach(
+                Dat,0x18bb0040,At,Aim,{},Points,true,nullptr,Goal)&&!Points.IsEmpty()))break;
+            for(const auto& P:Points)
+            {
+                if(At.Y>=168.&&P.Y<168.)
+                {
+                    const double X=FMath::Lerp(At.X,P.X,(168.-At.Y)/(P.Y-At.Y));
+                    TestTrue(TEXT("Avoid the zero-width crossing"),FMath::Abs(X-168.)>1.);
+                }
+                At=P;
+            }
+        }
+        TestTrue(TEXT("Reach the next search area on foot"),FVector2D::Distance(FVector2D(At),Goal)<=28.);
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestPatrolTest,"ACE.Plugins.AutoQuest.OutdoorSearch",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FACEAutoQuestPatrolTest::RunTest(const FString&)
 {
     using namespace ACEAutoQuest;
+    // A loop around the Olthoi shortcut misses most of Hea Temenua's
+    // potential encounters. Check outer and interior cells in each region.
+    int32 PalenqualChoices=0;
+    for(const FQuest& Choice:Catalog())
+    {
+        if(!Choice.Matches(10951))continue;
+        ++PalenqualChoices;
+        const FVector2D Sites[]={{-70.45,48.45},{-73.95,48.65},{-75.15,53.25},{-80.55,48.45},
+            {-74.15,42.45},{-77.75,47.55},{-82.75,44.45},{-81.45,42.95},{-75.05,45.55}};
+        for(const FVector2D& Site:Sites)
+            TestTrue(*(Choice.Name+TEXT(" searches near ")+Site.ToString()),
+                Choice.Patrol.ContainsByPredicate([&](const FVector2D& Stop){return FVector2D::Distance(Stop,Site)*240.<=104.;}));
+    }
+    TestEqual(TEXT("All three Palenqual turn-ins search for Hea Temenua"),PalenqualChoices,3);
     FRun Run;
     Run.Index=Catalog().IndexOfByPredicate([](const FQuest& Q){return Q.Matches(29353);});
     if(!TestTrue(TEXT("Arctic hunt exists"),Catalog().IsValidIndex(Run.Index)))return false;
@@ -793,6 +1059,25 @@ bool FACEAutoQuestPatrolTest::RunTest(const FString&)
     TestTrue(TEXT("No hub detour even when a recall lands exactly at the next objective"),
         Path.Num()==1&&!Path[0].TravelExit&&Run.Travel.Kind==ETravel::None);
     Run.Plan=Path;Run.Overland=true;
+    {
+        FRun Trial=Run;
+        Trial.Walk=Map(0x1ab6,55.5,15.5);
+        auto Move=Point(*Trial.Walk,73.);
+        Move->SetStringField(TEXT("action"),TEXT("move"));
+        Trial.SearchPosition=Map(0x1ab6,48,8);
+        TestFalse(TEXT("Begin a search leg"),Trial.WaypointStalled(Move.Get(),1.));
+        TestFalse(TEXT("No timeout during a fight"),Trial.WaypointStalled(nullptr,2.)||Trial.WaypointStalled(Move.Get(),30.));
+        for(int I=1;I<=4;++I)
+            TestFalse(TEXT("Allow short recoveries"),Trial.WaypointStalled(Move.Get(),30.+I));
+        for(int I=0;I<=5;++I)
+        {
+            Trial.SearchPosition=Map(0x1ab6,54.6,I%2?15.04:15.88);
+            TestEqual(TEXT("Actual progress resets the clock, sideways movement does not"),
+                Trial.WaypointStalled(Move.Get(),35.+I),I==5);
+        }
+        ++Trial.Revision;
+        TestFalse(TEXT("Do not transfer a stall to the next leg"),Trial.WaypointStalled(Move.Get(),41.));
+    }
     const auto IceGoal=Map(0x26f0,72,72);
     auto Ice=[&](double X){return Run.SearchLoop(Map(0x26f0,X,152),IceGoal);};
     TestFalse(TEXT("An initial detour is allowed"),Ice(72)||Ice(46)||Ice(72)||Ice(94));
@@ -819,6 +1104,97 @@ bool FACEAutoQuestPatrolTest::RunTest(const FString&)
     TestFalse(TEXT("Stop instead of cycling all blocked points"),Run.NextPatrolPoint(true,200.));
     Run.Change(EPhase::Return,201.);
     TestFalse(TEXT("Turn-in releases the on-foot restriction"),Run.Patrolling);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestOutdoorPortalsTest,"ACE.Plugins.AutoQuest.OutdoorPortals",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestOutdoorPortalsTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    FACEPosition Player;Player.CellId=0x1fb6003c;Player.Location={186,90,25};
+    FACEPosition Goal;Goal.CellId=0x20b60004;Goal.Location={12,90,25};
+    FOutdoorPortals Portals;
+    TMap<int32,FACEWorldObject> World;
+    Portals.Refresh(Player,World,nullptr);
+    const auto End=Portals.Local(Goal);
+    for(const auto Phase:{EPhase::Meet,EPhase::Hunt,EPhase::Return})
+    {
+        FRun Walk;
+        Walk.Phase=Phase;Walk.ApproachPlanned=true;
+        Walk.Portals.Refresh(Player,World,nullptr);
+        Walk.Walk=Map(0x20b6,12,90);
+        Walk.SearchPosition=Map(0x1fb6,186,90);
+        Walk.Plan.Add({*Walk.Walk,TEXT("Destination"),TEXT("Walk"),{}});
+        if(Phase==EPhase::Hunt)Walk.Plan[0].TravelExit=Map(0x2222,40,90);
+        Walk.Gallery.Add({End.X,End.Y,End.Z});
+        auto Move=Point(*Walk.Walk,25.);
+        Move->SetStringField(TEXT("action"),TEXT("move"));
+        bool Blocked=false;
+        for(int I=0;I<=10;++I)Blocked|=Walk.WaypointStalled(Move.Get(),1.+I*.25);
+        TestTrue(TEXT("Detect a stalled approach without an active patrol"),Blocked);
+        const double Now=FPlatformTime::Seconds();
+        TestTrue(TEXT("Detour without losing quest stage"),Walk.RetryWalk(Player,Now)&&Walk.Phase==Phase&&
+            !Walk.Walk&&Walk.Gallery.IsEmpty()&&!Walk.ApproachPlanned&&Walk.Plan.Num()==1);
+        Walk.Portals.Refresh(Player,World,nullptr);
+        TestTrue(TEXT("Avoid blocked heading across decisions"),Walk.Portals.Grid.Blocks(Player.Location,End));
+        TestFalse(TEXT("Permit backing away"),Walk.Portals.Grid.Blocks(Player.Location,Player.Location-FVector(3,0,0)));
+        Walk.Walk=Walk.Plan[0].Coordinates;Walk.Sent=Now;
+        TestFalse(TEXT("No rerouting an issued hand-in"),Walk.RetryWalk(Player,Now));
+        Walk.Portals.Refresh(Goal,World,nullptr);
+        TestTrue(TEXT("Do not reuse stale coordinates after a block change"),Walk.Portals.Grid.Obstacles.IsEmpty());
+    }
+    TestFalse(TEXT("No obstacle before the portal arrives"),Portals.Grid.Blocks(Player.Location,End));
+    FACEWorldObject Portal;
+    Portal.Guid=221;Portal.WeenieClassId=500;Portal.ItemType=ACEItemType::Portal;
+    Portal.bHasPosition=true;Portal.Position=Goal;Portal.Position.Location.X=1;
+    Portal.ItemUseable=1;
+    World.Add(Portal.Guid,Portal);
+    Portals.Refresh(Player,World,nullptr);
+    TestTrue(TEXT("Portal in next block stops an already planned segment"),Portals.Grid.Blocks(Player.Location,End));
+    TestFalse(TEXT("Different floor"),Portals.Grid.Blocks(Player.Location+FVector(0,0,12),End+FVector(0,0,12)));
+    TestFalse(TEXT("Enough room alongside"),Portals.Grid.Blocks(Player.Location+FVector(0,6,0),End+FVector(0,6,0)));
+    TestTrue(TEXT("Approaching through the margin"),Portals.Grid.Blocks({191,90,25},End));
+    TestFalse(TEXT("Can leave the margin"),Portals.Grid.Blocks({191,90,25},Player.Location));
+    TestTrue(TEXT("Entry on a slope"),Portals.Grid.Blocks({186,90,19},{200,90,31}));
+    Portals.Grid.Destination=221;
+    TestFalse(TEXT("Intentional entry allowed"),Portals.Grid.Blocks(Player.Location,End));
+    Portal.Guid=222;Portal.Position.Location.X=7;
+    Portal.ItemType=0;Portal.ObjectDescriptionFlags=ACEObjectDescFlag::Portal;
+    World.Add(Portal.Guid,Portal);
+    Portals.Refresh(Player,World,nullptr);
+    TestEqual(TEXT("Permission does not leak to another decision"),Portals.Grid.Destination,0);
+    Portals.Grid.Destination=221;
+    TestTrue(TEXT("Another instance of the same portal still blocks"),Portals.Grid.Blocks(Player.Location,End));
+    TSharedPtr<FJsonObject> Intent=MakeShared<FJsonObject>();
+    Intent->SetStringField(TEXT("action"),TEXT("open_corpse"));
+    TestTrue(TEXT("No terrain data cannot authorize unsafe pickup"),Portals.Redirect(Player,Goal,nullptr,1.,Intent));
+    TestFalse(TEXT("Wait instead of starting an approach"),Intent->HasField(TEXT("action")));
+    FRareLoot Rares;
+    FACEWorldObject Monster;Monster.Guid=301;Monster.bHasPosition=true;Monster.Position=Goal;
+    World.Add(Monster.Guid,Monster);
+    for(int32 Mode:{4,2})
+    {
+        Intent=MakeShared<FJsonObject>();
+        Intent->SetStringField(TEXT("action"),TEXT("attack"));
+        Intent->SetNumberField(TEXT("mode"),Mode);
+        Intent->SetNumberField(TEXT("target"),Monster.Guid);
+        Portals.Steer(Player,World,nullptr,2.,0,Rares,Intent);
+        TestEqual(TEXT("Only a melee approach risks crossing the portal"),Intent->HasField(TEXT("action")),Mode==4);
+    }
+    World.Remove(222);Portals.Refresh(Player,World,nullptr);
+    Portals.Grid.Destination=221;
+    Intent=Point(Map(0x20b6,12,90),25);
+    Intent->SetStringField(TEXT("action"),TEXT("move"));
+    Intent->SetNumberField(TEXT("target"),Monster.Guid);
+    Portals.Steer(Player,World,nullptr,3.,0,Rares,Intent);
+    TestFalse(TEXT("Pursuit cannot use a travel exemption"),Intent->HasField(TEXT("action")));
+    World[221].ParentGuid=4;
+    Portals.Refresh(Player,World,nullptr);
+    TestTrue(TEXT("Detached from the world or despawned"),Portals.Grid.Obstacles.IsEmpty());
+    World[221].ParentGuid=0;Player.CellId=0x1fb60100;
+    Portals.Refresh(Player,World,nullptr);
+    TestTrue(TEXT("Dungeon steering left alone"),Portals.Grid.Obstacles.IsEmpty());
     return true;
 }
 
@@ -947,7 +1323,33 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
     FACEDatEnvCell Landing;
     if(!Dat->LoadEnvCell(0x8a020212,Landing))return false;
     int32 Wardens=0,Sites=0;
-    TSet<uint32> Tested;
+    {
+        uint32 Cell=0x013b0333;
+        FVector Here(60,-80,0);
+        const int32 Quest=Catalog().IndexOfByPredicate([](auto& Q){return Q.NPC==42130;});
+        FSequence Seq;Seq.Plan(Quest,1,{},0x8a020212);
+        int Levers=0,Drops=0;
+        for(const auto& Step:Seq.Steps)
+        {
+            const auto* Control=Step.Mechanism;
+            if(!Control)continue;
+            TArray<FVector> Route;
+            if(!TestTrue(Control->Name,ACEDungeonPath::Find(Dat,Cell,Here,Control->Cell,Control->Point,Route,true)&&!Route.IsEmpty()))break;
+            for(int J=1;J<Route.Num();++J)if(ACEDungeonPath::JumpEdge(Cell,Route[J-1],Route[J]))++Drops;
+            Here=Route.Last();Cell=Control->Cell;
+            TestTrue(TEXT("Reach mechanism on its own floor"),FVector::Distance(Here,FVector(Control->Point,Control->Floor))<2.5);
+            if(!Control->KeyClass)++Levers;
+        }
+        TestEqual(TEXT("All Folthid levers"),Levers,3);
+        TestTrue(TEXT("Cellar ledges use jump actions"),Drops>=2);
+        for(uint32 Id:{5016u,5017u})
+        {
+            const auto* Site=CollectionSite(Id);
+            TArray<FVector> Route;
+            TestTrue(TEXT("Final drop after south lever"),ACEDungeonPath::Find(Dat,Cell,Here,Site->Cell,FVector2D(Site->Point),Route,true)&&
+                !Route.IsEmpty()&&FVector::Distance(Route.Last(),Site->Point)<2.5);
+        }
+    }
     for(const auto& Q:Catalog())
     {
         if(Q.HubCell)
@@ -994,7 +1396,31 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
     Chain({1267,38047});
     Chain({4793,4797});
     Chain({1538,1537,7886});
-    Chain({1248,42121});
+    Chain({1248,1249,1250,42121});
+    // Resume from a single key, even if the previous ones are gone.
+    const int32 Glenden=Catalog().IndexOfByPredicate([](const auto& Quest){return Quest.NPC==42132;});
+    if(!TestTrue(TEXT("Glenden Wood Warden"),Catalog().IsValidIndex(Glenden)))return false;
+    for(int32 Acquired=0;Acquired<=3;++Acquired)
+    {
+        TMap<uint32,int32> Held{{1247,1}}; // The ogre's chest key is also called Key.
+        if(Acquired)Held.Add(1247+Acquired,1);
+        FSequence Resume;
+        Resume.Plan(Glenden,0,Held,0x1e3033d);
+        TestEqual(TEXT("Hunt only the remaining key holders"),Resume.Steps.Num(),3-Acquired);
+        for(int32 K=0;K<Resume.Steps.Num();++K)
+            TestEqual(TEXT("Key order"),Resume.Steps[K].Output,uint32(1248+Acquired+K));
+        const auto* GlendenSite=CollectionSite(Acquired==3?42121:1248+Acquired);
+        if(!TestNotNull(TEXT("Glenden destination"),GlendenSite))return false;
+        TestTrue(TEXT("Reach next room directly from entrance"),ACEDungeonPath::Find(Dat,GlendenSite->EntryCell,
+            GlendenSite->Arrival,GlendenSite->Cell,FVector2D(GlendenSite->Point),Points,true));
+        FVector Last=GlendenSite->Arrival;
+        for(const auto& Next:Points)
+        {
+            TestTrue(TEXT("No master-key shortcut"),FMath::PointDistToSegmentSquared(FVector(134.75,-20,0),Last,Next)>=3.&&
+                FMath::PointDistToSegmentSquared(FVector(44.75,-110,-30),Last,Next)>=3.);
+            Last=Next;
+        }
+    }
     Chain({11738,11835,11813});
     Chain({11738,11838,11833});
     Chain({11835,11833});
@@ -1124,7 +1550,15 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
     }
     CheckApproach(37605,0x482f0111,{36,70,-10.4});
     CheckApproach(37600,0x11340111,{137.373,82.534,42.005});
-    TestEqual(TEXT("Dungeon collections"),Sites,150);
+    TestEqual(TEXT("Dungeon collections"),Sites,157);
+    for(const auto& B:Palenqual::Boons())
+    {
+        const auto* Site=CollectionSite(B.Trade.Input);
+        if(!TestNotNull(B.Name,Site))return false;
+        TestTrue(*FString::Printf(TEXT("%s surface portal from Noble"),B.Name),
+            Palenqual::Hive(Site->EntryCell)==&B&&ACEDungeonPath::Find(Dat,Site->Cell,Site->Point,
+                B.Surface.Cell,FVector2D(B.Surface.Point),Points,true));
+    }
     AddInfo(FString::Printf(TEXT("%d dungeon path searches in %.1f ms"),TownCount+Count+Wardens+Sites,(FPlatformTime::Seconds()-Started)*1000.));
     const auto* Tower=Catalog().FindByPredicate([](const FQuest& Q){return !Q.Gates.IsEmpty();});
     if(!TestNotNull(TEXT("Decrepit Tower puzzle"),Tower))return false;
@@ -1223,6 +1657,64 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
             AddInfo(TEXT("Ice traverse ")+At.ToString());
         }
         TestTrue(TEXT("Reach the search radius instead of reversing across the ice"),FVector2D::Distance(FVector2D(At),IceGoal)<=28.);
+    }
+    // Stave of Palenqual, south from 44.1N 76.7W. Introduce a contact
+    // portal after the first route has been computed on the retail terrain.
+    const auto* Field=Dat->GetOrBuildLandblockMesh(0x1fb60000);
+    if(!TestNotNull(TEXT("Hea Temenua search terrain"),Field))return false;
+    {
+        auto OnField=[&](int32 Cell,float Y)
+        {
+            float Z=0;
+            TestTrue(TEXT("Sample search elevation"),FACELandblockMeshBuilder::SampleHeightAc(*Field,108,Y,Z));
+            FACEPosition At;At.CellId=Cell;At.Location={108,Y,Z};return At;
+        };
+        const auto Player=OnField(0x1fb60025,108),Target=OnField(0x1fb60023,68);
+        FACEWorldObject Portal;Portal.Guid=1234;Portal.bHasPosition=true;Portal.ItemType=ACEItemType::Portal;
+        Portal.Position=OnField(0x1fb60024,88);
+        FOutdoorPortals Portals;
+        const FVector2D To(Target.Location);
+        TestTrue(TEXT("Original field route"),ACEDungeonPath::Approach(Dat,Player.CellId,Player.Location,To,{},Points,true));
+        FACEWorldObject Corpse;Corpse.Guid=5678;Corpse.bHasPosition=true;Corpse.Position=Target;
+        Corpse.ObjectDescriptionFlags=ACEObjectDescFlag::Corpse;
+        TMap<int32,FACEWorldObject> World={{Portal.Guid,Portal},{Corpse.Guid,Corpse}};
+        Portals.Refresh(Player,World,Dat);
+        auto Clear=[&]()
+        {
+            FVector Last=Player.Location;
+            for(const auto& P:Points)
+            {
+                if(Portals.Grid.Blocks(Last,P))return false;
+                Last=P;
+            }
+            return true;
+        };
+        TestFalse(TEXT("New portal cuts the original path"),Clear());
+        TestTrue(TEXT("Route still reaches the far side without crossing the portal"),
+            ACEDungeonPath::Approach(Dat,Player.CellId,Player.Location,To,{},Points,true,nullptr,{},0,Portals.Grid)&&
+            !Points.IsEmpty()&&FVector::Dist2D(Points.Last(),Target.Location)<2.&&Clear());
+        TSharedPtr<FJsonObject> Intent=MakeShared<FJsonObject>();
+        Intent->SetStringField(TEXT("action"),TEXT("open_corpse"));
+        Intent->SetNumberField(TEXT("item"),Corpse.Guid);
+        FRareLoot Rares;
+        FACEPosition Walking=Player;
+        for(int32 I=0;I<20;++I)
+        {
+            Portals.Refresh(Walking,World,Dat);
+            Portals.Steer(Walking,World,Dat,1.+I*.25,0,Rares,Intent);
+            if(!Portals.PendingCorpse)break;
+            if(!TestTrue(TEXT("Direct corpse approach uses a safe bend"),
+                Portals.Detour&&!Portals.Grid.Blocks(Walking.Location,*Portals.Detour)&&
+                Intent->GetStringField(TEXT("action"))==TEXT("move")))break;
+            Walking.Location=*Portals.Detour;
+            Intent=MakeShared<FJsonObject>();
+            Intent->SetBoolField(TEXT("continue_work"),true);
+        }
+        TestTrue(TEXT("Finish the deferred pickup once the way is clear"),
+            !Portals.PendingCorpse&&Walking.Location!=Player.Location&&!Portals.Grid.Blocks(Walking.Location,Target.Location)&&
+            Intent->GetStringField(TEXT("action"))==TEXT("open_corpse")&&Intent->GetNumberField(TEXT("item"))==Corpse.Guid);
+        Portals.Grid.Destination=Portal.Guid;
+        TestFalse(TEXT("Travel can walk into the selected portal"),Portals.Redirect(Player,Portal.Position,Dat,2.,Intent));
     }
     // Recorded stationary samples on opposite sides of the northern ridge.
     for(uint32 X=0x26;X<=0x28;++X)for(uint32 Y=0xf3;Y<=0xf6;++Y)

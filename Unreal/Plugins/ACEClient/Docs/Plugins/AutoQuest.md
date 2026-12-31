@@ -186,7 +186,13 @@ All 22 Wardens have an acquisition route. Of the 39 accepted proofs, 34 can be o
 
 ### Reward choices
 
-- **Palenqual** — Choose the Stave, Kalindan or Hoeroa by name. Auto Quest hunts Hea Temenua for a Hea Totem or uses an existing totem with current kill credit. Each choice goes to its own NPC in Timaru. All three share a cooldown.
+- **[Palenqual](https://www.bartleskeet.com/archives/acpedia/site/m/Hea_Totem_Quest.html)** — Select the Stave, Kalindan or Hoeroa and choose three different fetishes before clicking **Complete**. The picker shows how Timaru, Carenzi, Siraluun, Storm and Tonk affect that weapon. Put one matching base or unfinished weapon in your packs to resume. Attached fetishes count toward the three. The Hea reward cooldown only matters if you still need the weapon.
+
+  Auto Quest searches the Marae Plateau for Hea Temenua or uses a Hea Totem with current kill credit. It asks Aun Firanauri for passage to Timaru. With the weapon in hand, it searches for the required hive portals, hunts the Olthoi Nobles, and brings each piece of rubble to Aun Ngationa. Hives and quest Nobles are random. Each rubble pickup and each exchange has its own 20-hour timer. Carried rubble or totems skip the corresponding steps. Auto Quest uses the Town Network portal inside the stockade to leave the village for the hunt.
+
+  With Storm and Tonk already attached, Auto Quest blocks adding Siraluun last. That recipe produces Carenzi in the checked ACE data. Starting from a base weapon, Auto Quest uses a different order to get all three chosen effects.
+
+  Applying the totems changes the weapon permanently. Auto Quest checks the resulting item after each application. The ACE recipe for adding Siraluun last to a weapon with Storm and Tonk produces Carenzi instead. Auto Quest uses a safe order on new weapons and blocks that last step on a partially upgraded one.
 - **Hieromancer's Armor - Full Set** — Pick Sea Blue, Sea Grey or Silver and either Thaumaturgic (trained War Magic) or Exarch (specialized War Magic). Leave the pieces you want upgraded in your packs. The full set includes the coat, girth and leggings.
   1. If you need Lyceum access, Auto Quest looks for Zairente Ra-Yao to buy one Peculiar Old Dagger, hunts Grievvers for a Vial of Organic Acid and makes the Glittering Crystalline Key. It looks for a Humming Crystal Portal and uses the key on the Strange Humming Crystal. The vendor and portal are wandering spawns. Bring pyreals. An existing key or recall gem skips earlier steps.
   2. Auto Quest collects the chosen Kindling Stones in the Halls. A new set needs three stones for Thaumaturgic or six for Exarch.
@@ -203,6 +209,10 @@ A disabled quest shows why it is unavailable. **Refresh timers** requests the ch
 
 ## Searching outdoors
 
+Routes account for the collision shapes of scenery such as rocks and bushes. If movement stalls, Auto Quest remembers the obstruction briefly and tries to reach the same destination from another direction. The same checks protect NPC visits, vendor stops, portal approaches, melee pursuit, pickups and corpse recovery. Auto Quest waits if another portal blocks the one it intends to use. A detour keeps the current objective and does not count as a pickup, switch activation or hand-in.
+
+Auto Quest steers around portals the server has loaded, including summoned portals. It checks the path during searches, combat approaches and corpse pickups. If it cannot find a safe way around, it holds back or tries another search point. On a planned portal trip it allows the chosen entrance and avoids other portals nearby.
+
 Gems, recalls and portals can get you to the hunting grounds or back to the quest giver. Once within one landblock (192 metres) of a search point, Auto Quest joins the circuit on foot. At the end it loops back without recalling. If a path is blocked or doubles back without getting closer to the search area, Auto Quest tries a nearby unvisited area. It stops if a full circuit is blocked or you teleport away during the search. Reaching a search area never counts as a kill.
 
 Auto Quest steers around unrelated creatures and normally only targets the requested monster. If the client detects one behind a ridge or outside combat range, Auto Quest looks for a walkable approach. It requires line of sight to attack and resumes the interrupted search if the target disappears. UCM keeps its healing and recovery settings. A crowd or a dodged hit alone won't interrupt the search.
@@ -212,6 +222,12 @@ Auto Quest can defend against a visible attacker within six metres if a hit leav
 It targets one threat at a time and resumes searching when the threat dies, leaves sight, moves out of range or goes five seconds without a new trigger. These rules apply only to outdoor Auto Quest hunts. Standalone UCM keeps its normal monster rules.
 
 ## Dungeon puzzles
+
+**[Glenden Wood Dungeon](https://www.drunkenfell.com/index.php?title=Glenden_Wood_Dungeon_Quest)** — Auto Quest gets the plain key from the Drudge Hoarder, the rusty key from the Banderling Bloodblade and the antique key from the Large Silver Rat. Keep the keys in your inventory or a side pack. The route can pass back through a door that has relocked. Auto Quest checks the lock, uses the matching key and confirms the unlock before opening the door. It takes the ramps around the master-key shortcuts, then hunts the Oversized Banderling Ogre for the Platemail Hauberk and returns it to the Warden for inspection. The ogre's chest key is optional.
+
+Auto Quest checks the takeoff and landing on dungeon floors. It jumps across surveyed gaps and down connected shafts, waits for landing and stops if it misses. A wall or a blocked door alone never triggers a jump.
+
+**[Dagger of Tikola](https://www.drunkenfell.com/index.php?title=Dagger_of_Tikola_Quest)** — Starting at level 10 in Facility Hub, select **Facility Hub - Dagger of Tikola Quest**, choose **Dagger of Tikola** or **Dull Dagger** and enable portal gems. Bring a Facility Hub Portal Gem for the return. Auto Quest speaks to the Warden for access, visits Raxanza for the key, unlocks the cellar and uses the west, east and south room levers in order. It takes the Dagger of Tikola from the Aste Sclavus or the Dull Dagger from the chest. It returns to show the selected dagger to the Warden and waits for the reward reply. The optional Old Nectar and Ancient Shard turn-ins are separate from the Warden objective.
 
 **[The Decrepit Tower](https://dragonmoonac.com/index.php/Decrepit_Tower_Quest)** requires level 40, room for the quest items and rewards, enough Jump skill and speed for broken stairs, and a usable Facility Hub Portal Gem for the return. Selecting Complete spends all three tassels on Ufet’s rewards. Save them for Shadow’s Garb by choosing a different quest instead.
 
@@ -226,7 +242,7 @@ The planner compares walking distance and estimated travel delays using Waypoint
 
 - **Use portal gems** starts enabled. Turn this off before starting to keep all gems. Auto Quest can use the reusable Facility Hub Portal Gem and spend up to one summoning gem per run. It checks inventory ownership and excludes trade offers. For Eaushi, it can also use a Lyceum Recall Gem. Supported summoning gems include Town Network, the master mages Celdiseth, Fadsahil and Shoyanen, and nine town destinations. Auto Quest waits for consumption and a single new nearby Gateway.
 - Inside the Town Network and Facility Hub, Auto Quest checks the floors, stairs, walls and fixed obstacles in your local game data. It favors the middle of passages and walks through doorways before trying to use a portal. Moving characters can still block a route.
-- Outdoors, Auto Quest checks the local terrain, building walls and entrances on each walking leg. UCM can heal and defend while terrain is loading. An active server kill counter allows a stopped hunt to resume from the nearest patrol point. Once the counter reaches its target the next stop is the quest giver.
+- Outdoors, Auto Quest checks terrain, tree trunks, building walls and entrances on each walking leg. It looks for a pass around steep corners. If the character makes no progress for 2.5 seconds on a planned approach or five seconds on another outdoor walking leg, Auto Quest tries a local detour. Combat, buffs and looting pause that check. UCM can heal and defend while terrain is loading. An active server kill counter allows a stopped hunt to resume from the nearest patrol point. Once the counter reaches its target the next stop is the quest giver.
 - In the Facility Hub, Auto Quest checks level requirements and needs a current quest flag for each of the 23 restricted exits among the 38 mapped outdoor exits.
 - The planner considers Primary Portal Recall, Secondary Portal Recall, Portal Recall and Lifestone Recall when the character knows the spell and its destination is known. The bound lifestone used by `/ls` is separate from the spell-linked stone. On servers that omit these destinations, Auto Quest can learn from confirmed ties, binds and recall arrivals during this login. It never binds, ties or changes a recall point itself.
 - The panel shows each known outdoor stone and the distance to a Town Network entrance within 240 metres. **Mapped** means the location comes from the atlas. **Seen** means the client has observed a matching outdoor entrance near that stone this login. Auto Quest can route through a relocated entrance and verifies the live portal again before using it. A temporary Gateway does not count as a permanent Town Network entrance.

@@ -161,6 +161,22 @@ TArray<FTravel> Choices(UACEClientSubsystem* Client,const FRun& Run,const TMap<i
     return Result;
 }
 
+bool Timaru::OnPlateau(const FACEPosition& Position)
+{
+    // The plateau spans two landblocks. The Town Network drop and
+    // Firanauri are at 90 m directly below the 120 m village.
+    const uint32 Block=uint32(Position.CellId)>>16;
+    if(Block!=0x1db6&&Block!=0x1eb6)return false;
+    const FVector P=Position.Location;
+    const double X=P.X+(Block==0x1eb6?192.:0.);
+    return X>=96.&&X<=240.&&P.Y>=48.&&P.Y<=192.&&P.Z>=119.5;
+}
+
+bool Timaru::NeedsPassage(const FQuest& Quest,const FACEPosition& Position)
+{
+    return (Quest.NPC==24054||Quest.NPC==24055||Quest.NPC==24052)&&!OnPlateau(Position);
+}
+
 TArray<FACEWaypointLandmark> Plan(FVector2D Here,FVector2D Goal,FRun& Run,int32 Level,
     TConstArrayView<FTravel> Options,TConstArrayView<FStone> Stones)
 {

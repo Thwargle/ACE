@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Mods/ACEPluginSubsystem.h"
+#include "Mods/ACEDungeonPath.h"
 
 class UACEDatSubsystem;
 class UACEClientSubsystem;
@@ -18,6 +19,8 @@ namespace ACEAutoQuest
         uint32 KeyClass=0;
         double Floor=0;
         bool Pressure=false;
+        // Only set when a one-way descent proves we passed this gate.
+        TOptional<double> PassedBelow={};
     };
     enum class EGateState { Missing, Closed, Open, Mismatch };
     EGateState GateState(const FGateStep& Step,const TMap<int32,FACEWorldObject>& World);
@@ -70,6 +73,7 @@ namespace ACEAutoQuest
         TArray<FContactStep> Contacts={};
         uint32 KillReward=0; // Verified item awarded on completion of a kill task.
         uint32 ProducedItem() const { return Offers.Num()==1?Offers[0].Result:KillReward; }
+        bool PalenqualWeapon() const { return ProducedItem()>=11238&&ProducedItem()<=11240; }
         bool GatherAll=false; // Collect the entire delivery before handing anything over.
         uint32 ContractId=0;
         FString Guide={},Label={}; // Wiki title and distinct picker label. Name remains the route identifier.
@@ -91,6 +95,14 @@ namespace ACEAutoQuest
     // Only used when the exact selected proof or old token is absent.
     FChoice AcquisitionChoice(int32 Index,int32 Offer);
     FVector2D Map(uint32 Block,double X,double Y);
+    bool WithinTalkRange(const FACEPosition& Player,uint32 TargetCell,double Distance,double TargetZ);
+    namespace Timaru
+    {
+        constexpr uint32 Keeper=11406;
+        inline FVector2D Entrance(){return Map(0x1db6,76.6208,134.649);}
+        bool OnPlateau(const FACEPosition& Position);
+        bool NeedsPassage(const FQuest& Quest,const FACEPosition& Position);
+    }
     // Cell-local dungeon coordinates must stay separate from the outdoor atlas.
     struct FCollectionSite
     {
@@ -131,6 +143,7 @@ namespace ACEAutoQuest
         int32 Quest=INDEX_NONE;
         uint32 Camp=0; // Some haft classes drop in more than one camp.
         const FContactStep* Contact=nullptr; // Points into the immutable catalog.
+        const FGateStep* Mechanism=nullptr;
     };
     namespace Tower
     {
@@ -154,6 +167,9 @@ namespace ACEAutoQuest
         int32 Retries=0,Gate=0;
         int32 RepliesDue=0;
         bool NeedsSpirits=false;
+        uint32 FinishedWeapon=0;
+        int32 WeaponGuid=0;
+        int32 HivePortal=0;
         double UsedGate=0;
         const FGateStep* Lever=nullptr;
         const FTask* Current() const {return Steps.IsValidIndex(Cursor)?&Steps[Cursor]:nullptr;}
@@ -169,6 +185,34 @@ namespace ACEAutoQuest
         int64 Last=0, Delay=0;
         bool Locked(int64 Now) const {return (Max>0 && Count>=Max) || Last+Delay>Now;}
     };
+    namespace Palenqual
+    {
+        struct FBoon
+        {
+            const TCHAR* Name;
+            const TCHAR* Effect[3]; // Stave, Hoeroa, Kalindan
+            int32 Level;
+            const TCHAR* Timer;
+            FContactStep Trade;
+            FCollectionSite::FStop Surface;
+            FVector2D Exit;
+        };
+        TConstArrayView<FBoon> Boons();
+        const FBoon* Hive(uint32 Cell);
+        const FBoon* ForRubble(uint32 Item);
+        uint32 Weapon(uint32 Base,uint32 Mask);
+        FString WeaponName(uint32 Id);
+        struct FStock
+        {
+            uint32 WeaponId=0,Attached=0;
+            int32 Guid=0;
+            bool Ambiguous=false;
+            uint32 Rubble=0,Totems=0;
+            void Add(uint32 Base,uint32 Item,int32 Id);
+        };
+        FString Plan(FSequence& Out,uint32 Base,uint32 Mask,const FStock& Stock,
+            int32 Level,const TMap<FString,FStamp>& Stamps,int64 Now);
+    }
     enum class EPhase { Meet, Hunt, Return, Confirm };
     enum class ETravel { None, Summon, Direct, Spell, Lifestone };
     struct FStone
@@ -213,11 +257,33 @@ namespace ACEAutoQuest
         void Observe(const FString& Player,const FString& Text,double Now);
         bool Decide(const FJsonObject& Snapshot,double Now,TSharedPtr<FJsonObject>& Intent,FString& Status);
     };
+    struct FOutdoorPortals
+    {
+        ACEDungeonPath::FPortals Grid;
+        uint32 Block=0;
+        TOptional<FVector> Detour;
+        FVector Goal=FVector::ZeroVector;
+        double RetryAt=0;
+        int32 PendingCorpse=0;
+        double CorpseUntil=0;
+        // Short-lived local collision evidence, independent of live portals.
+        struct FContact {FVector Point;double Until;};
+        TArray<FContact> Contacts;
+        bool NoteContact(FVector Point,double Now);
+        void Refresh(const FACEPosition& Player,const TMap<int32,FACEWorldObject>& World,UACEDatSubsystem* Dat);
+        FVector Local(const FACEPosition& Position) const;
+        bool Redirect(const FACEPosition& Player,const FACEPosition& To,UACEDatSubsystem* Dat,double Now,TSharedPtr<FJsonObject>& Intent);
+        void Steer(const FACEPosition& Player,const TMap<int32,FACEWorldObject>& World,UACEDatSubsystem* Dat,
+            double Now,int32 Open,FRareLoot& Rares,TSharedPtr<FJsonObject>& Intent);
+    };
+
     struct FRun
     {
         FSequence Sequence;
+        uint32 Fetishes=0;
         FHuntDefense Defense;
         FRareLoot Rares;
+        FOutdoorPortals Portals;
         int32 Index=INDEX_NONE, Kills=0, Patrol=0, Attempts=0, Revision=0;
         int32 Offer=0, ItemGuid=0, ResultBefore=0, BonusBefore=0, StackBefore=0;
         int32 Followup=INDEX_NONE, FinalChoice=INDEX_NONE;
@@ -228,6 +294,8 @@ namespace ACEAutoQuest
         FVector2D SearchPosition=FVector2D::ZeroVector;
         FVector2D ClosestPosition=FVector2D::ZeroVector,LastWalkPosition=FVector2D::ZeroVector;
         double ClosestDistance=MAX_dbl,WalkedSinceProgress=0;
+        int32 WalkRevision=INDEX_NONE;
+        double BestWalkDistance=MAX_dbl,LastWalkAttempt=0,StalledSeconds=0;
         uint32 SightId=0;
         FVector2D SightPoint=FVector2D::ZeroVector;
         TMap<uint32,double> DeferredSightings;
@@ -261,9 +329,12 @@ namespace ACEAutoQuest
         double TravelStarted=0;
         void EnterPatrol(FVector2D Here,double Now);
         bool SearchLoop(FVector2D Here,FVector2D Goal);
+        bool WaypointStalled(const FJsonObject* Intent,double Now);
+        bool RetryWalk(const FACEPosition& Player,double Now);
         void Track(uint32 Id,FVector2D At,double Now);
         bool NextPatrolPoint(bool Blocked,double Now);
         bool RecoverBlockedRoute();
+        void LocateHive(const FACEPosition& Position,const TMap<int32,FACEWorldObject>& World,double Now);
         void Change(EPhase Next,double Now);
     };
     TSharedPtr<FJsonObject> Point(FVector2D Map,double Height);
@@ -284,6 +355,8 @@ struct FACEAutoQuestState
     TWeakPtr<class FACESession> Session;
     FString Server;
     int32 Player=0, Selected=INDEX_NONE, SelectedOffer=0;
+    uint32 SelectedFetishes=0;
+    ACEAutoQuest::Palenqual::FStock WeaponStock(uint32 Base) const;
     TMap<FString,ACEAutoQuest::FStamp> Stamps;
     double Requested=0, Received=0;
     bool Unsupported=false, Running=false, AllowGems=true, AllowRescue=false;
