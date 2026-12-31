@@ -3424,13 +3424,17 @@ local function tick(s,p)
     local skill_id=caster and spells.casting and combat_school_skill[spells.casting.school] or v.weapon_skill
     local skill=target_combat=='auto' and trained_skill(s,skill_id) or 0
     local requested=explicit and v.id==explicit.id or not explicit and melee and main_hand>0 and v.id==main_hand or false
-    local rank={requested and 1 or 0,tier(v,e,rend,bonus,launcher,caster),element_preference(target,e),bonus,skill,value,
+    -- In automatic combat choose a trained attack skill before comparing
+    -- equipment bonuses. Loot with a desirable damage type or slayer must
+    -- not displace a mage's wand (or a fighter's trained weapon). Explicit
+    -- weapon assignments still take priority. Manual modes score skill as 0.
+    local rank={requested and 1 or 0,skill,tier(v,e,rend,bonus,launcher,caster),element_preference(target,e),bonus,value,
      v.equipped and band(v.equipped_slot,0x200000)==0 and 1 or 0}
     if value>=0 and better(rank,best) then
      weapon=v;best=rank;best_spells=spells;best_ammo=ammo;best_element=e;planned_craft=craft
     elseif value<0 and craft then
-     local craft_rank={requested and 1 or 0,tier(v,craft_e,rend,bonus,true,false),
-      element_preference(target,craft_e),bonus,skill,craft.quality or 0,v.equipped and 1 or 0}
+     local craft_rank={requested and 1 or 0,skill,tier(v,craft_e,rend,bonus,true,false),
+      element_preference(target,craft_e),bonus,craft.quality or 0,v.equipped and 1 or 0}
      if better(craft_rank,fallback_rank) then fallback_craft,fallback_rank=craft,craft_rank end
     end
    end

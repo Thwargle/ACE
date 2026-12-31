@@ -63,6 +63,8 @@ public:
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+	/** Player-screen size in logical units. Also used before the first Slate paint. */
+	void UpdateLobbyLayout(FVector2D View);
 
 	/** True once EnsureDefaultLayout() has actually populated WidgetTree->RootWidget with our
 	 *  real Canvas/Border/TextBox layout (as opposed to it still being null / a placeholder). */
@@ -242,6 +244,7 @@ protected:
 	bool bForcedZeroSizePrepass = false;
 	bool bUseDatIntroBackdrop = false;
 	bool bRetailFontsReady = false;
+	double InitialFontDeadline = 0;
 	bool bLoginSettingsLoaded = false;
 	bool bLoginEntriesDirty = false;
 	double LastLoginEditTime = 0.0;

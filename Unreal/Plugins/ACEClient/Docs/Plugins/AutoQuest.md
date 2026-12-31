@@ -8,6 +8,8 @@ Equip your character, bring supplies and stop other automation. Start outdoors, 
 
 Auto Quest uses UCM's combat, recovery, navigation and looting. Quest settings apply only during the run. The saved route, follow target, meta and loot profile stay intact. A run also stops on death, logout, character change, script error, failed navigation or an unconfirmed handoff.
 
+UCM 0.7.7 gives trained attack skills priority over damage bonuses in automatic mode. This keeps a mage from switching to a newly collected melee quest weapon just because it has a useful damage type. Explicit weapon choices still take priority. The updated client also respects a fixed magic, melee or missile setting during quest combat.
+
 ## Rare drops
 
 Auto Quest checks fresh kills for rares even when normal looting is off or your loot profile would skip the item. It verifies the corpse belongs to your character, picks up the rare first and waits for it to appear in a pack or merge into an existing stack. This includes the last kill before turn-in. Ordinary drops still follow the quest's rules.
@@ -152,6 +154,8 @@ Choose the reward before pressing **Complete**. If the required item is already 
 For dungeon trips, enable portal gems and carry a Facility Hub Portal Gem for the return. Each numbered note or report is a separate exchange with its own pickup timer. When several notes share a name, Auto Quest uses their item IDs to choose the right one. If several portals are required, it checks the arrival location before moving on.
 
 ### Facility Hub
+
+See the [Facility Hub test checklist](FacilityHubTesting.md) for the proof tested at each Warden, which routes needed restarts and how to reproduce the checks.
 
 Select the Warden by quest name. Where several proofs are accepted, choose one before starting. The number in parentheses identifies the ACE item class, including differences between identically named pieces of Elysa's jewelry. The Warden inspects the proof and leaves it in your pack. Each Warden gives the reward once.
 

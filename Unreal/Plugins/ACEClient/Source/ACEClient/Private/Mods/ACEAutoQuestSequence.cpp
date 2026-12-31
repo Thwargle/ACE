@@ -18,6 +18,7 @@ void FSequence::Advance()
 {
     ++Cursor;
     Pending=NextUse=0;Confirmed=false;SourceGuid=TargetGuid=Before=0;
+    CombineBusy=false;BusyRetries=0;
     Destination={};Objective={};Gate=0;UsedGate=0;Lever=nullptr;
     HivePortal=0;
 }

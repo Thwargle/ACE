@@ -227,7 +227,12 @@ protected:
 	bool bBuildingShellPawnApplied = false;
 	bool bLastBuildingShellBlockPawn = true;
 	int32 AppliedBuildingShellCount = -1;
-	uint32 AppliedBuildingShellIgnoreHash = 0;
+	// Scenery can finish after the presenter sets collision for the occupied room.
+	TArray<int32> PawnIgnoredBuildingIndices;
+	bool ShouldBlockPawn(int32 InfoIndex) const
+	{
+		return bLastBuildingShellBlockPawn && (InfoIndex == INDEX_NONE || !PawnIgnoredBuildingIndices.Contains(InfoIndex));
+	}
 	int32 AppliedIndoorBuildingShellCount = -1;
 	float AppliedDegradeEndCullCm = 0.f;
 	float AppliedLandDepthBias = -1.f;

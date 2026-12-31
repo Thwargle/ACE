@@ -469,6 +469,24 @@ void UACEPluginSubsystem::CompletePendingAction(uint32 Error)
     if(Error&&PendingSpell)OffensiveCasts.RemoveAll([this](const auto& E){return E.Spell==PendingSpell&&E.Target==PendingSpellTarget;});
     if(Error&&PendingSpell)PendingDebuffCasts.RemoveAll([this](const auto& E){return N(E->AsObject(),TEXT("spell"))==PendingSpell&&N(E->AsObject(),TEXT("target"))==uint32(PendingSpellTarget);});
     LastActionError=Error;LastCompletedSpell=PendingSpell;LastSpellConfirmed=PendingSpellConfirmed&&!PendingSpellFizzled&&!Error;++ActionSerial;
+    if(!PendingSpell&&AutoQuest&&AutoQuest->Running&&ObservedAction&&
+       ObservedAction->GetStringField(TEXT("type"))==TEXT("use"))
+    {
+        auto& Run=AutoQuest->Run;
+        const auto Source=uint32(N(ObservedAction,TEXT("source")));
+        auto& Seq=Run.Sequence;
+        // ACE YoureTooBusy rejects the request before either input is used.
+        // A lost reply, a spell or an unrelated use must never retry a craft.
+        if(Error==0x001D && Seq.Pending && !Seq.Confirmed && Seq.Current() &&
+            Seq.Current()->Kind==ACEAutoQuest::ETask::Combine && Source==uint32(Seq.SourceGuid) &&
+            uint32(N(ObservedAction,TEXT("target")))==uint32(Seq.TargetGuid))
+            Seq.CombineBusy=true;
+        if(!Error&&(Run.Sent||Run.Sequence.UsedGate))Run.Sequence.ConfirmedSwitch=Source;
+#if !UE_BUILD_SHIPPING
+        if(FParse::Param(FCommandLine::Get(),TEXT("TraceAutoQuest")))
+            UE_LOG(LogTemp,Display,TEXT("Quest use result source=%08x error=%08x"),Source,Error);
+#endif
+    }
     if(ObservedAction){auto Event=MakeShared<FJsonObject>(*ObservedAction);Event->SetStringField(TEXT("stage"),TEXT("completed"));Event->SetNumberField(TEXT("action_serial"),ActionSerial);Event->SetNumberField(TEXT("error"),Error);if(PendingSpell)Event->SetBoolField(TEXT("confirmed"),LastSpellConfirmed);EmitPluginAction(Event);ObservedAction.Reset();}
     if(PendingManaRefresh&&!Error)
     {
@@ -2004,9 +2022,9 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
                     Step=Task->Mechanism;
                     if(!Step&&Steps.IsValidIndex(Task->Target))Step=&Steps[Task->Target];
                 }
-                if(!Step||Step->Pressure||Id!=int32(Step->SwitchId)||Item.WeenieClassId!=Step->SwitchClass||
-                    N(I,TEXT("linked_gate"))!=Step->GateId||
-                    ACEAutoQuest::GateState(*Step,C->GetSession()->GetWorldObjects())!=ACEAutoQuest::EGateState::Closed)return true;
+                if(!Step||Id!=int32(Step->SwitchId)||N(I,TEXT("linked_gate"))!=Step->GateId||
+                    !ACEAutoQuest::CanUseControl(*Step,Item,
+                        ACEAutoQuest::GateState(*Step,C->GetSession()->GetWorldObjects())))return true;
             }
             if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))
             {

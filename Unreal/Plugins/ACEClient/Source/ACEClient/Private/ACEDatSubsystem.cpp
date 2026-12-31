@@ -3515,22 +3515,9 @@ void UACEDatSubsystem::SetPortalLookOutLand(bool bEnable)
 
 bool UACEDatSubsystem::IsBuildingInteriorEnvCell(uint32 EnvCellId, float WorldScale)
 {
-	if ((EnvCellId & 0xFFFFu) < 0x0100u)
-	{
-		return false;
-	}
-	// WARNING: GetOrBuildBuildingInteriorFootprints may GetOrBuildEnvCellMesh and rehash
-	// EnvCellMeshCache — callers must not hold FACEBuiltEnvCellMesh* across this call.
-	const FBuildingInteriorMask& Mask =
-		GetOrBuildBuildingInteriorFootprints(EnvCellId & 0xFFFF0000u, WorldScale);
-	for (const FBuildingHoleMask& Bld : Mask.Buildings)
-	{
-		if (Bld.IndoorCellIds.Contains(EnvCellId))
-		{
-			return true;
-		}
-	}
-	return false;
+	// A room need not cut a hole in the landscape to belong to a shop.
+	// Prefer the same portal/stab ownership as collision, then footprints.
+	return FindBuildingInfoIndexForIndoorCell(EnvCellId & 0xFFFF0000u, EnvCellId, WorldScale) != INDEX_NONE;
 }
 
 UMaterialInterface* UACEDatSubsystem::RemapLandMaterialForPortalLookOut(UMaterialInterface* Current, bool /*bLookOut*/)

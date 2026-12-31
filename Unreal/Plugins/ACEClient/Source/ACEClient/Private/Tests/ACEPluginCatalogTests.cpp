@@ -137,6 +137,22 @@ bool FACEPluginCatalogTest::RunTest(const FString&)
     Remove(*Host,E.Id,Error);
     TestTrue(TEXT("Uninstall deletes managed and renamed manual folders"),!Host->Find(E.Id)&&!IFileManager::Get().DirectoryExists(*FPaths::GetPath(Manual))&&!IFileManager::Get().DirectoryExists(*(Root/TEXT("Catalog/Packages")/E.Id)));
     TestTrue(TEXT("Profiles created on a fresh install never trigger a later migration"),!FLegacyRestore::Prepare(*Host));
+    {
+        // An optional manifest could be installed on a fresh v189 profile.
+        // Its receipt survives the client upgrade even if discovery rejects it.
+        const FString Dir=Root/TEXT("Catalog/Packages/autoquest");
+        const FString Rev=FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        auto& FS=IFileManager::Get();
+        if(!FS.MakeDirectory(*(Dir/Rev),true)||
+           !FFileHelper::SaveStringToFile(Rev+TEXT(" 62d260a93ba61a36bc01d9ae7e581f45e646ab4b5c4e2a754b9f1b505a1ebae5"),*(Dir/TEXT("active.txt")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))return false;
+        TestFalse(TEXT("Never migrate a nonofficial panel"),FLegacyRestore::Prepare(*Host).IsValid());
+        if(!FFileHelper::SaveStringToFile(TEXT("plugins-0c4af5de4280fc04474fcfdeb3cd770836b07abb"),*(Dir/Rev/TEXT("official.txt"))))return false;
+        const auto Upgrade=FLegacyRestore::Prepare(*Host);
+        if(!TestTrue(TEXT("Recognize v189's panel on a fresh profile"),Upgrade.IsValid()))return false;
+        if(!TestTrue(TEXT("Remove before queued upgrade"),Remove(*Host,TEXT("autoquest"),Error)))return false;
+        Upgrade->Tick(*Host);
+        TestFalse(TEXT("Uninstall cancels the panel upgrade"),FLegacyRestore::Prepare(*Host).IsValid());
+    }
     TFunction<TSharedPtr<SWidget>(TSharedRef<SWidget>,FName)> Find=[&](TSharedRef<SWidget> W,FName Name)->TSharedPtr<SWidget>
     {
         if(W->GetTag()==Name)return W;
@@ -172,6 +188,7 @@ bool FACEPluginCatalogTest::RunTest(const FString&)
             FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Saved),Host->Settings)))return false;
         Host->Discover();
         const auto Quest=Host->Find(TEXT("autoquest")),UCM=Host->Find(TEXT("ucm"));
+        TestFalse(TEXT("No legacy repair for standalone Auto Quest"),FLegacyRestore::Prepare(*Host).IsValid());
         if(!TestTrue(TEXT("Both choices survive rediscovery"),Quest&&Quest->Enabled&&UCM&&UCM->Enabled&&UCM->bBundledUCM))return false;
         {
             const auto Manager=Host->MakePanel();

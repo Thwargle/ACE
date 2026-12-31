@@ -464,6 +464,19 @@ void UACELoginWidget::NativeConstruct()
 	if (RememberPasswordsMark) RememberPasswordsMark->SetRenderOpacity(Profile.bSavePasswordsLocally?1.f:0.f);
 	if (Updater) { Updater->SetAutoUpdateEnabled(Profile.bAutoUpdate); Updater->Check(true); }
 	RefreshUpdateControls();
+	// Keep the black backdrop and measure the form while the initial DAT
+	// index finishes. Never gate the file chooser on a missing or slow DAT.
+	if (!bRetailFontsReady && !UACEMobileSettings::IsEnabled() &&
+		!UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled())
+	{
+		auto* Dat=GetGameInstance()?GetGameInstance()->GetSubsystem<UACEDatSubsystem>():nullptr;
+		if (Dat && !Dat->IsDatReady() && Dat->IsDatLoading())
+		{
+			InitialFontDeadline=FPlatformTime::Seconds()+.25;
+			DashboardSize->SetVisibility(ESlateVisibility::Hidden);
+			FooterSize->SetVisibility(ESlateVisibility::Hidden);
+		}
+	}
 	ForceLayoutPrepass();
 }
 
@@ -486,12 +499,12 @@ void UACELoginWidget::NativeTick(const FGeometry& Geometry, float Dt)
 	if (bAccountOrderDirty) RefreshAccounts();
 	TickAccountDrag(Dt);
 	UpdatePollTime-=Dt;
-	if (UpdatePollTime<=0)
+	if (!bRetailFontsReady && (InitialFontDeadline>0 || UpdatePollTime<=0))
 	{
-		UpdatePollTime=.25f;
 		// The launcher can open before the asynchronous DAT load completes.
 		// Install the retail fonts once ready without rebuilding the form.
-		if(!bRetailFontsReady)if(auto* GI=GetGameInstance())if(auto* Dat=GI->GetSubsystem<UACEDatSubsystem>();Dat&&Dat->IsDatReady())
+		auto* Dat=GetGameInstance()?GetGameInstance()->GetSubsystem<UACEDatSubsystem>():nullptr;
+		if (Dat && Dat->IsDatReady())
 		{
 			WidgetTree->ForEachWidget([Dat](UWidget* Widget)
 			{
@@ -504,6 +517,18 @@ void UACELoginWidget::NativeTick(const FGeometry& Geometry, float Dt)
 			}
 			bRetailFontsReady=true;
 		}
+		if (InitialFontDeadline>0 && (bRetailFontsReady || !Dat || !Dat->IsDatLoading() ||
+			FPlatformTime::Seconds()>=InitialFontDeadline))
+		{
+			InitialFontDeadline=0;
+			DashboardSize->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+			FooterSize->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+			ForceLayoutPrepass();
+		}
+	}
+	if (UpdatePollTime<=0)
+	{
+		UpdatePollTime=.25f;
 		if (Updater)
 		{
 			Updater->PollInstall();
@@ -520,14 +545,20 @@ void UACELoginWidget::NativeTick(const FGeometry& Geometry, float Dt)
 		const int32 PageForTab[]={0,6,2,3,4,5};
 		for(int32 I=0;I<NavigationButtons.Num();++I) ButtonStyle(NavigationButtons[I],PageForTab[I]==StyledPage);
 	}
+	UpdateLobbyLayout(Geometry.GetLocalSize());
+}
+
+void UACELoginWidget::UpdateLobbyLayout(FVector2D View)
+{
 	// Scale the whole layout together, allowing a narrower stacked Play page.
 	// Do not impose a minimum scale that would push controls off small screens.
-	const FVector2D View=Geometry.GetLocalSize();
-	if(View.X<=0 || View.Y<=0) return;
+	if(View.X<=1 || View.Y<=1 || !ResponsiveScale || !DashboardSize || !FooterSize) return;
 	const float Scale=FMath::Clamp(float(UACEMobileSettings::IsEnabled()?FMath::Min(View.X/1052.,FMath::Max(View.Y,540.)/540.):FMath::Min(View.X/800.,View.Y/960.)),.1f,2.5f);
-	if (ResponsiveScale && !FMath::IsNearlyEqual(ResponsiveScale->GetUserSpecifiedScale(),Scale)) ResponsiveScale->SetUserSpecifiedScale(Scale);
+	const bool ScaleChanged=!FMath::IsNearlyEqual(ResponsiveScale->GetUserSpecifiedScale(),Scale);
+	if (ScaleChanged) ResponsiveScale->SetUserSpecifiedScale(Scale);
 	const float Width=FMath::Clamp(float(View.X)/Scale-48.f,280.f,1160.f);
-	if (DashboardSize && !FMath::IsNearlyEqual(Width,LayoutWidth,1.f))
+	const bool WidthChanged=!FMath::IsNearlyEqual(Width,LayoutWidth,1.f);
+	if (WidthChanged)
 	{
 		LayoutWidth=Width; DashboardSize->SetWidthOverride(Width); FooterSize->SetWidthOverride(Width);
 		const bool Narrow=Width<900.f;
@@ -536,14 +567,16 @@ void UACELoginWidget::NativeTick(const FGeometry& Geometry, float Dt)
 		if(Narrow) SidebarSize->SetHeightOverride(320); else SidebarSize->ClearHeightOverride();
 		Cast<UStackBoxSlot>(SidebarSize->Slot)->SetPadding(Narrow?FMargin(0,0,0,16):FMargin(0,0,20,0));
 	}
+	// Measure from the root so the footer inherits the new ScaleBox scale.
+	// Its own tick geometry still describes the previous window size.
+	if (WidthChanged || ScaleChanged) ForceLayoutPrepass();
 	// Reserve the actual footer height; errors and confirmation buttons must
 	// never cover Launch or require scrolling the main page to reach it.
-	if (DashboardSize && FooterSize)
-		if (auto* DashboardSlot=Cast<UCanvasPanelSlot>(DashboardSize->Slot))
-		{
-			const FMargin Offsets(-Width*.5f,24,Width,FooterSize->GetDesiredSize().Y+34.f);
-			if(DashboardSlot->GetOffsets()!=Offsets) DashboardSlot->SetOffsets(Offsets);
-		}
+	if (auto* DashboardSlot=Cast<UCanvasPanelSlot>(DashboardSize->Slot))
+	{
+		const FMargin Offsets(-LayoutWidth*.5f,24,LayoutWidth,FooterSize->GetDesiredSize().Y+34.f);
+		if(DashboardSlot->GetOffsets()!=Offsets) DashboardSlot->SetOffsets(Offsets);
+	}
 }
 
 void UACELoginWidget::OnRememberPasswordsChanged(bool bChecked)

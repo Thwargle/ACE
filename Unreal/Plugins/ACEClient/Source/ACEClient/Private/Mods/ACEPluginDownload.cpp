@@ -34,6 +34,16 @@ void Fetch(FHttpRequestPtr& Request,const FString& URL,int32 Limit,TFunction<voi
     if(!R->ProcessRequest()&&Request==R)R->OnProcessRequestComplete().ExecuteIfBound(R,nullptr,false);
 }
 
+// v189 shipped Auto Quest as a manifest pointing at code inside the client.
+// Only migrate that exact official receipt. A fresh install can have it too.
+static bool HasLegacyQuestPanel(const FString& Root)
+{
+    FString Digest;
+    const FString Active=ActiveDirectory(Root,TEXT("autoquest"),&Digest);
+    return !Active.IsEmpty()&&Digest.Equals(TEXT("62d260a93ba61a36bc01d9ae7e581f45e646ab4b5c4e2a754b9f1b505a1ebae5"),ESearchCase::IgnoreCase)
+        &&IFileManager::Get().FileExists(*(Active/TEXT("official.txt")));
+}
+
 TSharedPtr<FLegacyRestore> FLegacyRestore::Prepare(UACEPluginSubsystem& Host)
 {
     const FString Root=Host.UserDirectory(),Dir=Root/TEXT("Catalog/Legacy"),Marker=Dir/TEXT("origin.txt");
@@ -48,12 +58,18 @@ TSharedPtr<FLegacyRestore> FLegacyRestore::Prepare(UACEPluginSubsystem& Host)
         FFileHelper::SaveStringToFile(Existing?TEXT("upgrade"):TEXT("fresh"),*Marker,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM,&FS,FILEWRITE_NoReplaceExisting);
         if(!FFileHelper::LoadFileToString(Origin,*Marker))return nullptr;
     }
-    if(Origin!=TEXT("upgrade"))return nullptr;
+    const bool UpgradeQuest=HasLegacyQuestPanel(Root);
+    if(Origin!=TEXT("upgrade")&&!UpgradeQuest)return nullptr;
     FString XML,Error;
     const auto Plugin=IPluginManager::Get().FindPlugin(TEXT("ACEClient"));
     auto Restore=MakeShared<FLegacyRestore>();
-    if(!Plugin||!FFileHelper::LoadFileToString(XML,*(Plugin->GetBaseDir()/TEXT("ClientMods/legacy-plugins.xml")))||!Parse(XML,Restore->Pending,Error))return nullptr;
-    Restore->Pending.RemoveAll([&](const FEntry& E){return !IsOfficial(E)||FS.FileExists(*(Dir/E.Id));});
+    if(!Plugin)return nullptr;
+    if(Origin==TEXT("upgrade")&&FFileHelper::LoadFileToString(XML,*(Plugin->GetBaseDir()/TEXT("ClientMods/legacy-plugins.xml")))&&Parse(XML,Restore->Pending,Error))
+        Restore->Pending.RemoveAll([&](const FEntry& E){return !IsOfficial(E)||FS.FileExists(*(Dir/E.Id));});
+    TArray<FEntry> Upgrades;
+    if(UpgradeQuest&&FFileHelper::LoadFileToString(XML,*(Plugin->GetBaseDir()/TEXT("ClientMods/plugin-upgrades.xml")))&&Parse(XML,Upgrades,Error))
+        for(const auto& E:Upgrades)
+            if(E.Id==TEXT("autoquest")&&IsOfficial(E))Restore->Pending.Add(E);
     if(Restore->Pending.IsEmpty())return nullptr;
     return Restore;
 }
@@ -65,22 +81,27 @@ void FLegacyRestore::Tick(UACEPluginSubsystem& Host)
     if(Request||Pending.IsEmpty()||FPlatformTime::Seconds()<RetryAt||
        !Host.GetGameInstance()->GetSubsystem<UACEUpdateSubsystem>()->CanUseLobby())return;
     const FEntry E=Pending.Pop();
-    const FString Stamp=Host.UserDirectory()/TEXT("Catalog/Legacy")/E.Id;
-    if(IFileManager::Get().FileExists(*Stamp))return;
+    const bool Upgrade=E.Id==TEXT("autoquest");
+    const FString Stamp=Upgrade?FString():Host.UserDirectory()/TEXT("Catalog/Legacy")/E.Id;
+    if(Upgrade?!HasLegacyQuestPanel(Host.UserDirectory()):IFileManager::Get().FileExists(*Stamp))return;
     if(Host.Plugins.ContainsByPredicate([&](const auto& P){return P->Id==E.Id;}))
     {
-        FFileHelper::SaveStringToFile(TEXT("installed"),*Stamp);
+        if(!Upgrade)FFileHelper::SaveStringToFile(TEXT("installed"),*Stamp);
         return;
     }
     const TWeakPtr<FLegacyRestore> Weak=AsShared();
     const TWeakObjectPtr<UACEPluginSubsystem> Owner=&Host;
-    Fetch(Request,E.Download,E.Bytes,[Weak,Owner,E,Stamp](const TArray<uint8>* Bytes)
+    Fetch(Request,E.Download,E.Bytes,[Weak,Owner,E,Stamp,Upgrade](const TArray<uint8>* Bytes)
     {
         const auto Self=Weak.Pin();if(!Self||!Owner.IsValid())return;
         Self->Request.Reset();
-        if(IFileManager::Get().FileExists(*Stamp))return;
+        // A manual upgrade or removal may have won the race while downloading.
+        if(Upgrade?!HasLegacyQuestPanel(Owner->UserDirectory()):IFileManager::Get().FileExists(*Stamp))return;
         FString Error;
-        if(Bytes&&Install(*Owner.Get(),E,*Bytes,Error,false,true))FFileHelper::SaveStringToFile(TEXT("installed"),*Stamp);
+        if(Bytes&&Install(*Owner.Get(),E,*Bytes,Error,false,!Upgrade))
+        {
+            if(!Upgrade)FFileHelper::SaveStringToFile(TEXT("installed"),*Stamp);
+        }
         else
         {
             Self->Pending.Insert(E,0);

@@ -636,6 +636,19 @@ void AACEPlayerController::ApplyViewportSizeToLoginWidget()
 		Slot.Offsets = FMargin(0.f);
 		Viewport->SetWidgetSlot(LoginWidget, Slot);
 	}
+	// AddToPlayerScreen can precede the first PlayerTick. Prime the same
+	// scale and layout that the login widget will see in its first geometry.
+	if (!IsVRActive() && !IsMobileActive())
+	{
+		if (const auto* Viewport=GetWorld()?GetWorld()->GetGameViewport():nullptr)
+		{
+			const auto Window=Viewport->GetWindow();
+			ACERuntimeOptions::ApplyDesktopUIScale(ViewportSizePx.IntPoint(),false,
+				Window?Window->GetDPIScaleFactor():1.f);
+			const float Scale=UWidgetLayoutLibrary::GetViewportScale(Viewport);
+			if(Scale>0.f) LoginWidget->UpdateLobbyLayout(ViewportSizePx/Scale);
+		}
+	}
 	LoginWidget->ForceLayoutPrepass();
 
 	const FVector2D ContentDesiredSize = LoginWidget->GetDesiredSize();

@@ -135,11 +135,11 @@ void FRun::LocateHive(const FACEPosition& Position,const TMap<int32,FACEWorldObj
 
 bool WithinTalkRange(const FACEPosition& Player,uint32 TargetCell,double Distance,double TargetZ)
 {
-    // The last DAT sample can be inside the NPC's collision cylinder.
+    // The last DAT sample can be inside the target's collision cylinder.
     // Adjacent outdoor cells share a floor. Room boundaries still matter.
     const bool SameRoom=uint32(Player.CellId)==TargetCell||
         (Outdoor(Player)&&uint16(TargetCell)>0&&uint16(TargetCell)<=64);
-    return SameRoom&&Distance<=1.6&&FMath::Abs(Player.Location.Z-TargetZ)<=.8;
+    return SameRoom&&Distance<=2.&&FMath::Abs(Player.Location.Z-TargetZ)<=.8;
 }
 
 FVector FOutdoorPortals::Local(const FACEPosition& Position) const
@@ -964,7 +964,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     auto Action=[&](const TCHAR* Verb,int32 Source,int32 Target=0)
     {
         Hold();
-        if(!CanAct||Now<Seq.NextUse)return false;
+        if(!CanAct||Now<Seq.NextUse||Now<Run.TravelReadyAt)return false;
         if(FCString::Strcmp(Verb,TEXT("identify"))!=0&&RedirectInteraction(Target?Target:Source))return false;
         Intent->SetStringField(TEXT("action"),Verb);
         Intent->SetNumberField(TEXT("item"),uint32(Source));
@@ -991,13 +991,21 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         }
         return true;
     };
+    if(Run.NetworkCell&&Run.Plan.IsEmpty()&&Now<Run.RetryPath)return Hold();
     if(Run.JumpAt)
     {
         bool Airborne=false;SnapshotData->TryGetBoolField(TEXT("jumping"),Airborne);
         if(Now-Run.JumpAt>9.)return Halt(TEXT("Jump timed out. No further jumps sent."));
         if(Airborne||Now-Run.JumpAt<.6)return Hold();
         if(FVector::Distance(Position.Location,Run.Landing)>(IsTower?1.5:2.5))
+        {
+            if(!IsTower&&Run.RecoverLanding(Position,Now))
+            {
+                A.Status=TEXT("Rechecking the route from the landing.");
+                return Hold();
+            }
             return Halt(TEXT("Missed the landing. No further jumps sent."));
+        }
         Run.JumpAt=0;
         if(Run.Gallery.Num()>=2)
         {
@@ -1115,6 +1123,18 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         if(Seq.Pending)
         {
             const auto Prompts=Session->GetConfirmations();
+            if(Kind==ETask::Combine&&Seq.CombineBusy)
+            {
+                if(!Prompts.IsEmpty()||Seq.Confirmed||Seq.BusyRetries>=2)
+                    return Halt(TEXT("Combine rejected as busy. Check the ingredients and pending prompts."));
+                if(!CanAct||Now<Seq.NextUse)return Hold();
+                if(Received||!TargetRemains||Quantity(C,Task->Source)!=Seq.Before||
+                    Ingredient(C,Task->Source)!=Seq.SourceGuid||Ingredient(C,Task->Target)!=Seq.TargetGuid)
+                    return Halt(TEXT("Craft inputs changed after a busy response. No retry sent."));
+                Seq.CombineBusy=false;
+                ++Seq.BusyRetries;
+                return SendTask(Seq.SourceGuid,Seq.TargetGuid,TEXT("apply_item"));
+            }
             if(!Prompts.IsEmpty())
             {
                 if(Kind!=ETask::Combine||Prompts.Num()!=1||Prompts[0].Type!=5||
@@ -1305,7 +1325,20 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     auto ConfigurePolicy=[&](bool Engage=true)
     {
         Configure(Q,Run,*Profile,Position.Location.Z,Engage);
-        if((Gate&&Gate->KeyClass)||Seq.Lever)Profile->SetBoolField(TEXT("open_doors"),false);
+        // The next scripted lock may be in a different dungeon. Keep UCM's
+        // normal door handling along the way, including the NPC's front door.
+        const auto* ManagedGate=Seq.UnseenGate?Seq.UnseenGate:Seq.Lever?Seq.Lever:(Gate&&Gate->KeyClass?Gate:nullptr);
+        const TArray<TSharedPtr<FJsonValue>>* Objects=nullptr;
+        if(ManagedGate&&SnapshotData->TryGetArrayField(TEXT("route_objects"),Objects))
+        {
+            auto RouteObjects=*Objects;
+            if(RouteObjects.RemoveAll([&](const auto& Row)
+            {
+                const TSharedPtr<FJsonObject>* Entry=nullptr;
+                double Id=0;
+                return Row&&Row->TryGetObject(Entry)&&(*Entry)->TryGetNumberField(TEXT("id"),Id)&&Id==ManagedGate->GateId;
+            }))SnapshotData->SetArrayField(TEXT("route_objects"),MoveTemp(RouteObjects));
+        }
         if(IsTower||Run.NetworkCell)Profile->SetNumberField(TEXT("waypoint_radius"),.2);
         RuntimeRoute=MakeShared<FJsonObject>();
         RuntimeRoute->SetArrayField(TEXT("route"),Profile->GetArrayField(TEXT("route")));
@@ -1417,9 +1450,19 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         if(Run.WaitingForPortal)Run.WaitingForGateway=false;
         return true;
     }
+    // A successful use lets us walk back toward a distant door. It is
+    // not evidence the door opened. Check it as soon as it streams in,
+    // before any subsequent control or pickup.
+    if(Seq.UnseenGate)
+    {
+        const auto State=GateState(*Seq.UnseenGate,Session->GetWorldObjects());
+        if(State==EGateState::Mismatch)return Halt(TEXT("Unexpected linked door on this server."));
+        if(State==EGateState::Closed)return Halt(TEXT("The remote lever was used but its door is closed."));
+        if(State==EGateState::Open)Seq.UnseenGate=nullptr;
+    }
     // A portal can lead directly to a gate. Resolve the previous travel
     // request first so it cannot be mistaken for an outstanding gate use.
-    if(Gate&&InsideSite)
+    if(Gate&&InsideSite&&!Seq.UnseenGate)
     {
         if(Gate->PassedBelow&&Position.Location.Z<*Gate->PassedBelow)return Advance();
         const auto State=GateState(*Gate,Session->GetWorldObjects());
@@ -1427,6 +1470,12 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         if(State==EGateState::Open)return Advance();
         if(Run.Sent)
         {
+            if(State==EGateState::Missing&&Seq.ConfirmedSwitch==Gate->SwitchId&&
+               !Gate->Pressure&&!Gate->KeyClass&&Gate->SwitchId!=Gate->GateId)
+            {
+                Seq.UnseenGate=Gate;
+                return Advance();
+            }
             if(Now-Run.Sent>10.)return Halt(A.Status+TEXT(" • Gate did not open"));
             return Hold();
         }
@@ -1692,6 +1741,14 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             if(Hunt&&Site&&(Site->Portal||(IsTower&&Task&&!Task->Source)))Options.RemoveAll([](const FTravel& Trip){return Trip.Key==49563;});
             if(ToSchool&&Block==0xbc11)Run.Plan.Add({Goal,Q.Contact,TEXT("Walk"),{}});
             else Run.Plan=Plan(Here,Goal,Run,C->GetPlayerVitalsView().Level,Options,A.Stones);
+            // A summoned gateway is placed three metres ahead. It can land
+            // in the shop wall. Start the outgoing walk first and let the
+            // planner choose again when there is room to summon outside.
+            if(Run.Travel.Kind==ETravel::Summon&&Building(Position.CellId))
+            {
+                Run.Travel={};
+                Run.Plan={{Goal,TEXT("Leaving building"),TEXT("ExitBuilding"),{}}};
+            }
             // The final leg is a conversation. Firanauri can refuse access,
             // so wait for the server's teleport before targeting the recipient.
             if(VisitKeeper&&!Run.Plan.IsEmpty()&&!Run.Plan[0].TravelExit)
@@ -1699,7 +1756,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
                 Run.Plan[0]={Goal,TEXT("Aun Firanauri the Gate Keeper"),TEXT("NPC"),Q.Meeting};
                 Run.PortalWCID=Timaru::Keeper;
             }
-            if(Hunt&&Site&&Site->Portal&&Run.Plan.Num()==1&&!Run.Plan[0].TravelExit)
+            if(Hunt&&Site&&Site->Portal&&Run.Plan.Num()==1&&!Run.Plan[0].TravelExit&&Run.Plan[0].Type!=TEXT("ExitBuilding"))
             {
                 if(Run.Avoid.Contains(Goal.ToString()))return Halt(TEXT("Dungeon portal unavailable."));
                 Run.Plan[0]={Goal,Site->Entrance,TEXT("Portal"),Map(Site->EntryCell>>16,Site->Arrival.X,Site->Arrival.Y)};
@@ -1742,11 +1799,25 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     {
         const auto& Trip=Run.Travel;
         Intent=MakeShared<FJsonObject>();
-        bool Busy=false,Ready=true;
-        SnapshotData->TryGetBoolField(TEXT("busy"),Busy);
-        SnapshotData->TryGetBoolField(TEXT("ready"),Ready);
-        if(Busy||!Ready)return Now-Run.LastProgress<30.?true:SkipPortal();
+        if(!CanAct)return Now-Run.LastProgress<30.?true:SkipPortal();
         MovementOwner.Empty();MoveExpires=0;FaceHeading.Reset();
+        // The proof can enter inventory before UCM finishes closing the
+        // corpse. Finish that interaction before spending a travel attempt.
+        uint32 Container=0;
+        if(Run.Phase==EPhase::Return&&SnapshotData->TryGetNumberField(TEXT("container"),Container)&&Container)
+        {
+            if(Now-Run.LastProgress>=30.)return Halt(TEXT("Could not close the loot container before travel."));
+            A.Status=TEXT("Closing loot before return travel");
+            Intent->SetStringField(TEXT("status"),A.Status);
+            Intent->SetStringField(TEXT("action"),TEXT("close_corpse"));
+            Run.TravelReadyAt=FMath::Max(Run.TravelReadyAt,Now+1.);
+            return true;
+        }
+        if(Now<Run.TravelReadyAt)
+        {
+            A.Status=TEXT("Finishing pickup before travel");
+            return true;
+        }
         Run.Tried.Add(Trip.Key);
         A.Status=TEXT("Using ")+Trip.Name;
         if((Trip.Key==-1||Trip.Key==1635)&&Run.Plan.Num()>1&&Run.Plan[1].Name==TEXT("Portal to Town Network"))
@@ -1785,6 +1856,11 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         return true;
     }
     const auto& Leg=Run.Plan[0];
+    if(Leg.Type==TEXT("ExitBuilding")&&Outdoor(Position))
+    {
+        Run.Change(Run.Phase,Now);
+        return Hold();
+    }
     const bool Portal=Leg.TravelExit.IsSet();
     const bool Keeper=Portal&&Run.PortalWCID==Timaru::Keeper;
     FVector2D Goal=Leg.Coordinates;
@@ -1810,7 +1886,10 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     double Nearest=Portal?4.:45.;
     // Contacts can be reached before all intermediate path points are
     // consumed (a moving NPC, a short detour or a position correction).
-    const bool Visiting=Hunt&&Task&&Task->Contact;
+    // A scripted visit can require an item receipt instead of a dialogue
+    // match. Stop short of the live NPC for either kind of visit.
+    const bool Visiting=Hunt&&Task&&(Task->Contact||Task->Kind==ETask::Visit||
+        Task->Kind==ETask::Exchange||Task->Kind==ETask::Purchase||Task->Kind==ETask::EnterTrial);
     if((Portal||!Hunt||Visiting)&&Meters(Here,Goal)<120.)
     {
         for(const auto& Pair:Session->GetWorldObjects())
@@ -1824,7 +1903,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
                 if(!Keeper&&!(O.ItemType&ACEItemType::Portal)&&!(O.ObjectDescriptionFlags&ACEObjectDescFlag::Portal))continue;
                 if(O.WeenieClassId!=Run.PortalWCID||O.Name!=Leg.Name||(Seq.HivePortal&&Pair.Key!=Seq.HivePortal))continue;
             }
-            else if(Visiting){if(O.WeenieClassId!=Task->Target||O.Name!=Task->Contact->Name)continue;}
+            else if(Visiting){if(O.WeenieClassId!=Task->Target||(Task->Contact&&O.Name!=Task->Contact->Name))continue;}
             else if(O.WeenieClassId!=Q.NPC||O.Name!=Q.Contact)continue;
             const auto At=ACEWaypoint::Coordinates(O.Position);
             const double Offset=Meters(At,Leg.Coordinates);
@@ -1847,9 +1926,12 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     // A short outdoor leg can still intersect a house. Include its perimeter,
     // internal collision faces and exterior doorways before authorizing Use.
     const bool OutdoorPickup=Hunt&&Site&&!Site->Portal&&!Portal;
-    if(OutdoorPickup&&Task&&Task->Contact)TargetCell=Task->Contact->Cell;
-    else if(OutdoorPickup&&Site->Cell)TargetCell=Site->Cell;
-    if(OutdoorPickup&&((!Search&&!IsTower)||Site->Point.Z!=0))TargetZ=Site->Point.Z;
+    if(OutdoorPickup&&!Object)
+    {
+        if(Task&&Task->Contact)TargetCell=Task->Contact->Cell;
+        else if(Site->Cell)TargetCell=Site->Cell;
+        if((!Search&&!IsTower)||Site->Point.Z!=0)TargetZ=Site->Point.Z;
+    }
     if(!Run.NetworkCell&&!Run.ApproachPlanned&&Terrain&&Terrain->IsCellReady()&&
         (Meters(Here,Goal)>(Hunt&&!Site&&!Portal?4.:1.6)||(TargetZ&&FMath::Abs(Position.Location.Z-TargetZ.GetValue())>2.)))
     {
@@ -1893,8 +1975,9 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             const auto& Control=*Seq.Lever;
             const auto State=GateState(Control,World);
             if(State==EGateState::Mismatch)return Halt(TEXT("Unexpected mechanism on this server."));
-            if(State==EGateState::Open)
+            if(State==EGateState::Open||(State==EGateState::Missing&&Seq.UsedGate&&Seq.ConfirmedSwitch==Control.SwitchId))
             {
+                if(State==EGateState::Missing)Seq.UnseenGate=Seq.Lever;
                 Seq.Lever=nullptr;Seq.UsedGate=0;Run.Change(Run.Phase,Now);return Hold();
             }
             if(Seq.UsedGate)
@@ -1903,28 +1986,21 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
                 return Hold();
             }
             A.Status=Control.Name;
-            if(FVector2D::Distance(FVector2D(Position.Location),Control.Point)<2.5&&
-                uint32(Position.CellId)==Control.Cell)
+            if(uint32(Position.CellId)==Control.Cell&&FVector2D::Distance(FVector2D(Position.Location),Control.Point)<=2.)
             {
                 const auto* SwitchObject=World.Find(Control.SwitchId);
-                if(!SwitchObject||SwitchObject->WeenieClassId!=Control.SwitchClass||
-                   uint32(SwitchObject->Position.CellId)!=Control.Cell)
+                if(!SwitchObject||!CanUseControl(Control,*SwitchObject,State))
                     return Halt(TEXT("The linked lever was not found."));
-                if(State==EGateState::Missing)
-                {
-                    if(Now-Run.LastProgress>30.)return Halt(TEXT("The linked door is not visible."));
-                    return Hold();
-                }
                 if(Action(TEXT("use_world"),SwitchObject->Guid))
                 {
-                    Seq.UsedGate=Now;
+                    Seq.UsedGate=Now;Seq.ConfirmedSwitch=0;
                     Intent->SetNumberField(TEXT("linked_gate"),Control.GateId);
                 }
                 return true;
             }
             if(Run.Gallery.IsEmpty())return Halt(TEXT("Could not approach the linked lever."));
         }
-        else for(const auto& Pair:World)
+        else if(!Seq.UnseenGate)for(const auto& Pair:World)
         {
             const auto& Door=Pair.Value;
             if(!Door.IsDoor()||!Door.bHasPosition||(uint32(Door.Position.CellId)>>16)!=Block||
@@ -2001,11 +2077,22 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         };
         // Never let the normal nine-metre use approach bypass a corner.
         // Only hand off early once inside the actual destination cell.
-        if(Object&&(!Hunt||Visiting)&&(!Portal||Keeper)&&TargetZ&&
-           WithinTalkRange(Position,TargetCell,Meters(Here,Goal),*TargetZ))
-            Run.Gallery.Reset();
-        else if(Run.NetworkCell&&Object&&uint32(Position.CellId)==Run.PortalCell&&Meters(Here,Goal)<2.)
-            Run.Gallery.Reset();
+        // Scripted switches and locks have a fixed interaction point, not
+        // a contact GUID. Leave the actual use and linked-door confirmation
+        // to the normal gate step. Plates still require physical contact.
+        if(!Seq.Lever)
+        {
+            const bool AtMechanism=Gate&&!Gate->Pressure&&Hunt&&!Portal&&InsideSite&&
+                WithinTalkRange(Position,Gate->Cell,
+                    FVector2D::Distance(FVector2D(Position.Location),Gate->Point),Gate->Floor);
+            const bool AtContainer=Hunt&&!Portal&&InsideSite&&Site->Chest&&(!Task||Task->Kind==ETask::Collect)&&
+                WithinTalkRange(Position,Site->Cell,Meters(Here,Goal),Site->Point.Z);
+            if(AtMechanism||AtContainer||
+               (Object&&(!Hunt||Visiting)&&(!Portal||Keeper)&&TargetZ&&
+                WithinTalkRange(Position,TargetCell,Meters(Here,Goal),*TargetZ))||
+               (Run.NetworkCell&&Object&&uint32(Position.CellId)==Run.PortalCell&&Meters(Here,Goal)<2.))
+                Run.Gallery.Reset();
+        }
         auto LocalPoint=[&](FVector P)
         {
             return Run.NetworkCell?P:FVector(FVector2D(Position.Location)+(FVector2D(P)-Here)*240.,P.Z);
@@ -2040,7 +2127,15 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
                 A.Status=TEXT("Jumping to the next ledge");
                 Hold();Run.JumpAt=Now;Run.Landing=End.Location;
                 Intent->SetStringField(TEXT("action"),TEXT("jump"));
-                Intent->SetNumberField(TEXT("heading"),(End.ToUnrealLocation()-Position.ToUnrealLocation()).Rotation().Yaw);
+                // QueuePluginJump compares actor yaw. AC forward is local +Y,
+                // so pointing Unreal's +X at the landing turns 90 degrees away.
+                End.SetAceFacingFromUnrealDir2D(End.ToUnrealLocation()-Position.ToUnrealLocation());
+                Intent->SetNumberField(TEXT("heading"),End.ToUnrealQuat().Rotator().Yaw);
+#if !UE_BUILD_SHIPPING
+                if(FParse::Param(FCommandLine::Get(),TEXT("TraceAutoQuest")))
+                    UE_LOG(LogTemp,Display,TEXT("Quest jump %08x %s -> %s yaw=%.1f charge=%.2f forward=%.2f"),
+                        uint32(Position.CellId),*Position.Location.ToString(),*End.Location.ToString(),End.ToUnrealQuat().Rotator().Yaw,Charge,Forward);
+#endif
                 Intent->SetNumberField(TEXT("charge"),Charge);
                 Intent->SetNumberField(TEXT("forward"),Forward);
                 return true;
@@ -2081,6 +2176,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     if(Hunt&&!Portal&&(InsideSite||OutdoorPickup)&&Remaining<=3.)
     {
         Run.Walk.Reset();
+        if(Seq.UnseenGate)return Halt(TEXT("Could not verify the previous linked door."));
         if(!AtNoble&&Now-Run.LastProgress>110.)return Halt(Offer->Item+TEXT(" unavailable at the collection site."));
         if(Search)
         {
@@ -2118,7 +2214,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             if(Source&&(Source->WeenieClassId!=Step.SwitchClass||uint32(Source->Position.CellId)!=Step.Cell||
                 FVector2D::Distance(FVector2D(Source->Position.Location),Step.Point)>1.))
                 return Halt(A.Status+TEXT(" • Unexpected mechanism on this server"));
-            if(!Source||State==EGateState::Missing||!Source->IsSelectableWorldObject())
+            if(!Source||!CanUseControl(Step,*Source,State))
             {A.Status+=TEXT(" • Waiting for mechanism and gate");return true;}
             if(FVector2D::Distance(FVector2D(Position.Location),Step.Point)>2.5)
                 return Halt(A.Status+TEXT(" • Cannot safely reach mechanism"));
@@ -2154,7 +2250,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             }
             Intent->SetStringField(TEXT("action"),TEXT("use_world"));
             Intent->SetNumberField(TEXT("linked_gate"),Step.GateId);
-            Run.Sent=Now;
+            Run.Sent=Now;Seq.ConfirmedSwitch=0;
             return true;
         }
         if(Task&&Task->Kind!=ETask::Collect)
@@ -2163,7 +2259,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             for(const auto& Pair:Session->GetWorldObjects())
             {
                 const auto& O=Pair.Value;
-                if(O.WeenieClassId!=Wanted||O.bIsPlayer||!O.IsSelectableWorldObject()||
+                if((Visiting&&Object&&Pair.Key!=Object)||O.WeenieClassId!=Wanted||O.bIsPlayer||!O.IsSelectableWorldObject()||
                     (Briefing&&uint32(O.Position.CellId)!=HubQuest.HubCell)||
                     Meters(Here,ACEWaypoint::Coordinates(O.Position))>3.||FMath::Abs(O.Position.Location.Z-Position.Location.Z)>3.)continue;
                 if(Task->Kind==ETask::Purchase)
@@ -2244,6 +2340,10 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             if(!Pickup.Container)return Halt(TEXT("Make room in your packs for ")+Offer->Item);
             MovementOwner.Empty();MoveExpires=0;FaceHeading.Reset();
             C->SendPutItemInContainer(Item.Guid,Pickup.Container,0,false);
+            // Inventory can update before the pickup animation ends, even
+            // on a loose floor item with no container to close. A gem use
+            // or a combine during this interval can be rejected as busy.
+            Run.TravelReadyAt=Now+2.;
             A.Status=TEXT("Picking up ")+Offer->Item;
             Run.Sent=Now;Seq.Before=Quantity(C,Offer->WCID);
             Intent=MakeShared<FJsonObject>();return true;

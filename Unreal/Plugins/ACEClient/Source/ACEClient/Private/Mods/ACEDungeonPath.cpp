@@ -57,8 +57,9 @@ static const FJump Crossings[]={
     {0x1c6,{67,-60,0},{60,-66,0}},
     {0x1c6,{80,-10,0},{87,-10,0}},
     {0x1fd,{70,-90,-6},{77,-90,-6}},
-    {0x1fd,{77,-107,-18},{73,-103,-18}},
-    {0x1fd,{67,-103,-18},{63,-107,-18}}
+    // Trothyr's Rest. Cross the center of the open shaft, clear of the
+    // wall corners and the props on the sides of both ledges.
+    {0x1fd,{76,-110,-18},{64,-110,-18}}
 };
 // LinkLandings only connects cardinal samples across a verified shaft.
 // Keep both ends when compressing the path. A steep ramp or a normal
@@ -866,8 +867,11 @@ bool Approach(UACEDatSubsystem* Dat,uint32 Cell,FVector From,FVector2D To,TOptio
     // Below-grade entrances can overlap the exterior model. A wall on the
     // surface must not close an underground ramp. Join the two searches
     // only at an actual outside portal in the interior's room graph.
-    if(Overland||!TargetZ)return false;
-    const bool Exiting=uint16(Cell)>=256&&uint16(TargetCell)>0&&uint16(TargetCell)<=64;
+    // A long trip from a shop has no target room or exact target height.
+    // Solve the indoor part up to a real exterior opening, then resume
+    // the terrain search on the other side of that same threshold.
+    const bool Exiting=uint16(Cell)>=256&&(Overland||(uint16(TargetCell)>0&&uint16(TargetCell)<=64));
+    if(!Exiting&&(Overland||!TargetZ))return false;
     const uint32 RoomCell=Exiting?Cell:TargetCell;
     if(uint16(RoomCell)<256||!Local.Contains(RoomCell))return false;
     const uint32 Interior=RoomCell&0xffff0000u;
@@ -923,7 +927,7 @@ bool Approach(UACEDatSubsystem* Dat,uint32 Cell,FVector From,FVector2D To,TOptio
             for(auto& Node:Grid.Nodes){Node.Cost=MAX_dbl;Node.Prev=INDEX_NONE;}
             if(Exiting)
             {
-                if(!Grid.Solve(Threshold,To,Block,Tail,TargetZ))continue;
+                if(!Grid.Solve(Threshold,To,Block,Tail,TargetZ,Overland))continue;
             }
             else if(!Grid.Solve(From,FVector2D(Threshold),Block,Head,Threshold.Z))continue;
             if(FVector::Distance(Head.IsEmpty()?From:Head.Last(),Threshold)>1.)continue;

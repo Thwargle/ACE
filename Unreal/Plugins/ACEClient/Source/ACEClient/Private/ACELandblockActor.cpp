@@ -256,29 +256,17 @@ void AACELandblockActor::SetBuildingShellsBlockPawn(bool bBlockPawn)
 void AACELandblockActor::SetBuildingShellsBlockPawn(bool bBlockPawn, const TArray<int32>& IgnoreBuildingIndices)
 {
 	const int32 ShellCount = BuildingMeshIndices.Num() + BuildingShells.Num() + SceneryMeshes.Num();
-	uint32 IgnoreHash = GetTypeHash(IgnoreBuildingIndices.Num());
-	for (int32 Idx : IgnoreBuildingIndices)
-	{
-		IgnoreHash = HashCombine(IgnoreHash, GetTypeHash(Idx));
-	}
 	if (bBuildingShellPawnApplied
 		&& bLastBuildingShellBlockPawn == bBlockPawn
 		&& AppliedBuildingShellCount == ShellCount
-		&& AppliedBuildingShellIgnoreHash == IgnoreHash)
+		&& PawnIgnoredBuildingIndices == IgnoreBuildingIndices)
 	{
 		return;
 	}
 	bBuildingShellPawnApplied = true;
 	bLastBuildingShellBlockPawn = bBlockPawn;
 	AppliedBuildingShellCount = ShellCount;
-	AppliedBuildingShellIgnoreHash = IgnoreHash;
-
-	TSet<int32> IgnoreSet;
-	IgnoreSet.Reserve(IgnoreBuildingIndices.Num());
-	for (int32 Idx : IgnoreBuildingIndices)
-	{
-		IgnoreSet.Add(Idx);
-	}
+	PawnIgnoredBuildingIndices = IgnoreBuildingIndices;
 
 	auto ApplyPawnResponse = [&](UPrimitiveComponent* Mesh, int32 InfoIndex)
 	{
@@ -286,9 +274,7 @@ void AACELandblockActor::SetBuildingShellsBlockPawn(bool bBlockPawn, const TArra
 		{
 			return;
 		}
-		const bool bIgnore = !bBlockPawn
-			|| (InfoIndex != INDEX_NONE && IgnoreSet.Contains(InfoIndex));
-		Mesh->SetCollisionResponseToChannel(ECC_Pawn, bIgnore ? ECR_Ignore : ECR_Block);
+		Mesh->SetCollisionResponseToChannel(ECC_Pawn, ShouldBlockPawn(InfoIndex) ? ECR_Block : ECR_Ignore);
 		// SetCollisionResponseToChannel updates the live physics filter itself.
 		// Recreating all scenery bodies here made every doorway crossing a hitch,
 		// including bodies whose response had not changed at all.
@@ -539,6 +525,8 @@ void AACELandblockActor::ClearScenery()
 	bSceneryQueued = false;
 	bIndoorSceneryStateApplied = false;
 	bBuildingShellPawnApplied = false;
+	bLastBuildingShellBlockPawn = true;
+	PawnIgnoredBuildingIndices.Reset();
 	PendingScenery.Reset();
 	BuildingMeshIndices.Reset();
 	BuildingInfoIndices.Reset();
@@ -1143,7 +1131,7 @@ bool AACELandblockActor::TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendin
 				Comp->SetCollisionObjectType(ECC_WorldStatic);
 				Comp->SetCollisionResponseToAllChannels(ECR_Block);
 				Comp->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
-				Comp->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+				Comp->SetCollisionResponseToChannel(ECC_Pawn, ShouldBlockPawn(Item.LandblockBuildingIndex) ? ECR_Block : ECR_Ignore);
 				Comp->SetCollisionResponseToChannel(ECC_Camera, ECR_Block);
 				Comp->CanCharacterStepUpOn = ECB_Yes;
 				Comp->ComponentTags.AddUnique(FName(TEXT("ACEBuildingShell")));
@@ -1184,7 +1172,7 @@ bool AACELandblockActor::TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendin
 						Phys->SetCollisionObjectType(ECC_WorldStatic);
 						Phys->SetCollisionResponseToAllChannels(ECR_Block);
 						Phys->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
-						Phys->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+						Phys->SetCollisionResponseToChannel(ECC_Pawn, ShouldBlockPawn(Item.LandblockBuildingIndex) ? ECR_Block : ECR_Ignore);
 						Phys->SetCollisionResponseToChannel(ECC_Camera, ECR_Block);
 						Phys->CanCharacterStepUpOn = ECB_Yes;
 						Phys->ComponentTags.AddUnique(FName(TEXT("ACEBuildingShell")));
@@ -1326,6 +1314,7 @@ bool AACELandblockActor::TrySpawnOneScenery(UACEDatSubsystem* Dat, const FPendin
 		BuildingMeshIndices.Add(MeshIndex);
 		BuildingInfoIndices.Add(Item.LandblockBuildingIndex);
 		Proc->ComponentTags.AddUnique(FName(TEXT("ACEBuildingShell")));
+		if (!ShouldBlockPawn(Item.LandblockBuildingIndex)) Proc->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		Proc->CanCharacterStepUpOn = ECB_No;
 		const bool bHideThisShell = IndoorHideBuildingInfoIndices.Contains(Item.LandblockBuildingIndex);
 		if (bHideThisShell)

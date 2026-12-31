@@ -344,12 +344,36 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
         const int32 StartExchanges=12;
         for(int32 I=0;I<6;++I)
         {
+            if(I==3)
+            {
+                A->Run.TravelReadyAt=FPlatformTime::Seconds()+2.;
+                const auto Cooldown=TickQuest();
+                if(!Test.TestTrue(TEXT("Never combine while the last pickup is settling"),
+                    Cooldown&&!Cooldown->HasField(TEXT("action"))&&!A->Run.Sequence.Pending))return false;
+                A->Run.TravelReadyAt=0;
+            }
             const auto Step=TickQuest();
             const bool Trade=I<3;
             const int32 Id=2000+I%3;
             if(!Test.TestTrue(*FString::Printf(TEXT("Correct armor action %d (%s)"),I,*A->Status),
                 Step&&Step->HasField(TEXT("action"))&&Step->GetStringField(TEXT("action"))==(Trade?TEXT("give"):TEXT("apply_item"))&&
                 Step->GetNumberField(TEXT("item"))==(Trade?Id:2003)&&Step->GetNumberField(TEXT("target"))==(Trade?NPC.Guid:Id)))return false;
+            if(I==3)
+            {
+                auto& Seq=A->Run.Sequence;
+                H->ObserveItemUse(2003,Id+1);H->ObserveUseDone(0x001D);
+                Test.TestFalse(TEXT("Busy on a different target cannot retry a combine"),Seq.CombineBusy);
+                H->ObserveItemUse(2003,Id);H->ObserveUseDone(0x001D);
+                const auto WaitBusy=TickQuest();
+                if(!Test.TestTrue(TEXT("Matched busy response waits for cooldown"),
+                    Seq.CombineBusy&&WaitBusy&&!WaitBusy->HasField(TEXT("action"))))return false;
+                Seq.NextUse=0;
+                const auto Retry=TickQuest();
+                if(!Test.TestTrue(TEXT("Retry only the rejected ingredient pair once ready"),
+                    Retry&&Retry->HasField(TEXT("action"))&&Retry->GetStringField(TEXT("action"))==TEXT("apply_item")&&
+                    Retry->GetNumberField(TEXT("item"))==2003&&Retry->GetNumberField(TEXT("target"))==Id&&
+                    !Seq.CombineBusy&&Seq.BusyRetries==1))return false;
+            }
             if(Trade)C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid,All[Set].Reward);
             if(I!=3)Objects.Remove(Id);
             if(!Trade&&--Objects.FindChecked(2003).StackSize==0)Objects.Remove(2003);
@@ -407,6 +431,17 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
     if(!Test.TestTrue(TEXT("Walk the Mite Maze dungeon floor"),A->Running&&!A->Run.Gallery.IsEmpty()&&A->Run.Walk.IsSet()))return false;
     FACEWorldObject Staff=Clay;Staff.Guid=1007;Staff.WeenieClassId=Site->Item;Staff.Name=Warden.Offers[0].Item;
     Objects.Add(Staff.Guid,Staff);
+    {
+        auto Snapshot=MakeShared<FJsonObject>();
+        Snapshot->SetNumberField(TEXT("container"),2200000000.);
+        TSharedPtr<FJsonObject> Close;
+        H->PrepareAutoQuest(Snapshot,MakeShared<FJsonObject>(*Original),Close);
+        if(!Test.TestTrue(TEXT("Close loot before return travel"),Close&&Close->HasField(TEXT("action"))&&
+            Close->GetStringField(TEXT("action"))==TEXT("close_corpse")&&!A->Run.Tried.Contains(49563)))return false;
+        const auto Settle=TickQuest();
+        Test.TestTrue(TEXT("No gem while finishing loot"),Settle&&!Settle->HasField(TEXT("action")));
+        A->Run.TravelReadyAt-=2.;
+    }
     const auto ReturnGem=TickQuest();
     if(!Test.TestTrue(TEXT("Return on inventory confirmation"),ReturnGem&&ReturnGem->HasField(TEXT("item"))&&
         ReturnGem->GetNumberField(TEXT("item"))==ReturnStone.Guid))return false;
@@ -459,10 +494,30 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
         TickQuest();
         if(!Test.TestTrue(*FString::Printf(TEXT("Navigate to Raxanza (%s)"),*A->Status),A->Running&&!A->Run.Gallery.IsEmpty()))return false;
         AtNPC(0xc2740103,{107.947,81.3866,24.005},5024,TEXT("Raxanza Folthid"));
-        A->Run.Gallery.Reset();
+        // Keep the outstanding path and stand outside the NPC collision
+        // cylinder, as in the live approach from the estate entrance.
+        PlayerPosition.Location={108.865,81.104,24.005};
         if(!Expect(TEXT("Ask for cellar key"),TEXT("use_world"),NPC.Guid))return false;
         FACEWorldObject KeyItem=Clay;KeyItem.Guid=1031;KeyItem.WeenieClassId=5021;KeyItem.Name=TEXT("Key");
         Objects.Add(KeyItem.Guid,KeyItem);Objects.Remove(NPC.Guid);TickQuest();
+        {
+            const auto Profile=MakeShared<FJsonObject>(*Original);
+            const auto Snapshot=MakeShared<FJsonObject>();
+            TSharedPtr<FJsonObject> Intent;
+            const auto Door=[](uint32 Id)
+            {
+                auto Row=MakeShared<FJsonObject>();Row->SetNumberField(TEXT("id"),Id);
+                return MakeShared<FJsonValueObject>(Row);
+            };
+            const auto* Task=A->Run.Sequence.Current();
+            if(!Test.TestTrue(TEXT("Cellar key step is active while exiting the estate"),Task&&Task->Mechanism&&Task->Mechanism->KeyClass==5021))return false;
+            Snapshot->SetArrayField(TEXT("route_objects"),{Door(0x7c274000),Door(Task->Mechanism->GateId)});
+            if(!H->PrepareAutoQuest(Snapshot,Profile,Intent))return false;
+            Test.TestTrue(TEXT("UCM can open the house door while heading to a scripted lock"),Profile->GetBoolField(TEXT("open_doors")));
+            const auto& Doors=Snapshot->GetArrayField(TEXT("route_objects"));
+            Test.TestTrue(TEXT("Only the managed lock is reserved for Auto Quest"),Doors.Num()==1&&Doors[0]->AsObject()->GetNumberField(TEXT("id"))==0x7c274000);
+            A->Run.Gallery.Reset();A->Run.ApproachPlanned=false;
+        }
         const auto* Dagger=CollectionSite(5017);
         MoveTo(Dagger->Outside);PlayerPosition.Location.Z=13.66;
         Portal.Position=PlayerPosition;Portal.WeenieClassId=Dagger->Portal;Portal.Name=Dagger->Entrance;
@@ -471,6 +526,7 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
         Objects.Remove(Portal.Guid);++TeleportSeq;
         PlayerPosition.CellId=Dagger->EntryCell;PlayerPosition.Location=Dagger->Arrival;
         int Jumps=0;
+        bool CaughtLip=false;
         auto WalkDungeon=[&](uint32 Goal)
         {
             for(int I=0;I<256&&A->Running;++I)
@@ -481,11 +537,40 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
                     if(Action->GetStringField(TEXT("action"))!=TEXT("jump"))return Action;
                     Test.TestTrue(TEXT("Directed ledge jump"),Action->GetNumberField(TEXT("forward"))>0&&
                         Action->GetNumberField(TEXT("forward"))<=1&&Action->GetNumberField(TEXT("charge"))>0);
+                    const FRotator Yaw(0,Action->GetNumberField(TEXT("heading")),0);
+                    const FVector Forward=Yaw.RotateVector(FVector::RightVector);
+                    const FVector Aim=FACEPosition::AceVectorToUnreal(A->Run.Landing-PlayerPosition.Location,1.f).GetSafeNormal2D();
+                    Test.TestTrue(TEXT("AC forward points at the next landing"),FVector::DotProduct(Forward,Aim)>.999);
+                    if(!CaughtLip)
+                    {
+                        CaughtLip=true;
+                        PlayerPosition.CellId=0x013b02f4;
+                        PlayerPosition.Location=A->Run.Gallery[0];
+                        PlayerPosition.Location.Z-=.14;
+                        A->Run.JumpAt-=2.;
+                        const auto Retry=TickQuest();
+                        Test.TestTrue(TEXT("A caught ledge triggers a replan, not an immediate jump"),
+                            Retry&&!Retry->HasField(TEXT("action"))&&A->Run.Gallery.IsEmpty()&&!A->Run.JumpAt&&A->Running);
+                        A->Run.RetryPath-=4.;
+                        PlayerPosition.Location.Z+=.14;
+                        continue;
+                    }
                     ++Jumps;PlayerPosition.Location=A->Run.Landing;A->Run.JumpAt-=2.;
                 }
                 else if(!A->Run.Gallery.IsEmpty())PlayerPosition.Location=A->Run.Gallery[0];
                 else return Action;
-                if(A->Run.Gallery.Num()==1)PlayerPosition.CellId=Goal;
+                if(A->Run.Gallery.Num()==1)
+                {
+                    PlayerPosition.CellId=Goal;
+                    const auto* Current=A->Run.Sequence.Current();
+                    // A character can approach the lever without ever
+                    // reaching the last waypoint inside its pedestal.
+                    if(Current&&Current->Mechanism&&!Current->Mechanism->Pressure)
+                    {
+                        const auto& Step=*Current->Mechanism;
+                        PlayerPosition.Location=FVector(Step.Point,Step.Floor)-FVector(1.1,0,0);
+                    }
+                }
             }
             return TSharedPtr<FJsonObject>();
         };
@@ -506,6 +591,17 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
                 case 0x7013b007:Door.Position.CellId=0x013b0126;Door.Position.Location={65.25,-20,-66};break;
             }
             Door.ObjectDescriptionFlags=ACEObjectDescFlag::Door;Objects.Add(Door.Guid,Door);
+            const bool Remote=DoorId==0x7013b00f;
+            if(Remote)
+            {
+                Objects.Remove(Door.Guid); // Beyond Coldeve's visible rooms.
+                Test.TestFalse(TEXT("Never toggle a visible open door"),CanUseControl(Step,Switch,EGateState::Open));
+                Test.TestFalse(TEXT("Reject a mismatched door"),CanUseControl(Step,Switch,EGateState::Mismatch));
+                auto Different=Switch;Different.Position.CellId++;
+                Test.TestFalse(TEXT("Reject the wrong room for an unseen door"),CanUseControl(Step,Different,EGateState::Missing));
+                auto Plate=Step;Plate.Pressure=true;
+                Test.TestFalse(TEXT("A pressure plate cannot be used remotely"),CanUseControl(Plate,Switch,EGateState::Missing));
+            }
             auto Action=WalkDungeon(Step.Cell);
             if(!Test.TestTrue(*FString::Printf(TEXT("Reach %s (%s at %s, sent %.3f, pending portal %d, points %d)"),
                 Step.Name,*A->Status,*PlayerPosition.Location.ToString(),A->Run.Sent,int(A->Run.WaitingForPortal),A->Run.Gallery.Num()),
@@ -523,8 +619,18 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
             else Test.TestEqual(TEXT("Use correct remote control"),Action->GetNumberField(TEXT("linked_gate")),double(DoorId));
             const auto AwaitGate=TickQuest();
             Test.TestTrue(TEXT("Wait for open before advancing"),AwaitGate&&!AwaitGate->HasField(TEXT("action"))&&A->Run.Sequence.Current()==Task);
+            if(Remote)
+            {
+                H->ObservedAction=MakeShared<FJsonObject>();
+                H->ObservedAction->SetStringField(TEXT("type"),TEXT("use"));
+                H->ObservedAction->SetNumberField(TEXT("source"),Step.SwitchId);
+                H->ObserveUseDone(0);TickQuest();
+                if(!Test.TestTrue(TEXT("Track the distant gate after lever use"),A->Run.Sequence.UnseenGate==&Step))return false;
+                Objects.Add(Door.Guid,Door);
+            }
             Objects.FindChecked(Door.Guid).PhysicsState=ACEPhysicsState::Ethereal;
             TickQuest();Objects.Remove(Switch.Guid);Objects.Remove(Door.Guid);
+            Test.TestNull(TEXT("Verify the remote gate when it enters view"),A->Run.Sequence.UnseenGate);
         }
         WalkDungeon(Dagger->Cell);
         if(!Test.TestTrue(*FString::Printf(TEXT("Reach Aste Sclavus (%s)"),*A->Status),A->Running&&Jumps>=3&&

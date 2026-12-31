@@ -1,0 +1,7 @@
+<catalog schema="1">
+  <plugin id="autoquest" repository="https://github.com/Thwargle/ACE">
+    <name>Auto Quest</name>
+    <description>Replace the v189 manifest with the first standalone quest planner.</description>
+    <release version="0.2.0" tag="plugins-0783541cad12d8fe9d4d7a68462c2dcedc64cf07" bytes="717771" sha256="2c4eb6b3afb907a8a598d71f2144f0b89d6b607d87e3968544043afc01e0ebf7" download="https://github.com/Thwargle/ACE/releases/download/plugins-0783541cad12d8fe9d4d7a68462c2dcedc64cf07/autoquest.acplugin" />
+  </plugin>
+</catalog>

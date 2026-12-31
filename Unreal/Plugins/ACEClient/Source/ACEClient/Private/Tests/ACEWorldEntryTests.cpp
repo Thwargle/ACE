@@ -465,6 +465,7 @@ bool FACEPortalDropTest::RunTest(const FString&)
     // real DAT geometry, not portal-name exceptions or a fabricated floor check.
     struct FArrival { const TCHAR* Name; uint32 Cell; FVector Location; bool Airborne; bool Water=false; };
     TArray<FArrival> Arrivals = {
+        {TEXT("Trothyr key shop login"),0xBE900102,FVector(155.872,83.766,23.206),false},
         {TEXT("Maggreth stale-cell portal"),0x014F01B9,FVector(30,-60,-12),false},
         {TEXT("Weakened Vault Sewers distant-cell portal"),0x000C0142,FVector(110,0,.005),false},
         {TEXT("Count Phainor's Tomb stale-cell portal"),0x58620396,FVector(240,-390,.005),false},

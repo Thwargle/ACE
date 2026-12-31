@@ -3333,6 +3333,19 @@ void UACETerrainPresenterComponent::UpdateBuildingVisibility()
 		LastIndoorCollideCell = 0;
 	}
 
+	// BSPTREE uses hits_interior_cell during placement as well as movement.
+	// The exterior can be solid above a recessed room floor. Give only the
+	// occupied building to its room BSP, even while the tunnel is visible.
+	const uint32 PlayerLbKey = LastKnownCellId & 0xFFFF0000u;
+	TArray<int32> OccupiedBuildings;
+	const TArray<int32> EmptyBuildings;
+	if (Dat && bIndoorCollide)
+	{
+		const int32 Index = Dat->FindBuildingInfoIndexForIndoorCell(PlayerLbKey, CollideCell, WorldScale);
+		if (Index != INDEX_NONE) OccupiedBuildings.Add(Index);
+	}
+	const bool bBuildingInterior = !OccupiedBuildings.IsEmpty();
+
 	// Retail CTransition::build_cell_array/check_other_cells tests the transit
 	// neighborhood, and CEnvCell::find_collisions tests its static objects too.
 	// A destination can have no room triangles (0179010D); deferring its stabs
@@ -3353,9 +3366,18 @@ void UACETerrainPresenterComponent::UpdateBuildingVisibility()
 		}
 		// SmartBox::Hide affects presentation, not destination collision preparation.
 		for (const auto& Pair : Spawned)
-			if (Pair.Value) Pair.Value->SetActorHiddenInGame(true);
+			if (Pair.Value)
+			{
+				Pair.Value->SetActorHiddenInGame(true);
+				Pair.Value->SetBuildingShellsBlockPawn(true,
+					uint32(Pair.Key) == PlayerLbKey ? OccupiedBuildings : EmptyBuildings);
+			}
 		for (const auto& Pair : SpawnedChunks)
-			if (Pair.Value) Pair.Value->SetActorHiddenInGame(true);
+			if (Pair.Value)
+			{
+				Pair.Value->SetActorHiddenInGame(true);
+				Pair.Value->SetBuildingShellsBlockPawn(true, OccupiedBuildings, PlayerLbKey);
+			}
 		return;
 	}
 	bWorldHiddenForPortal = false;
@@ -3466,20 +3488,11 @@ void UACETerrainPresenterComponent::UpdateBuildingVisibility()
 	// Occupied doorway cells keep land (this cell's hole shows the street). PVS-wide
 	// 0xFFFF / town-landblock unhid the plaza through back-room walls.
 	bool bLookOutLand = !bIndoorDraw || bPViewLookOut;
-	const uint32 PlayerLbKey = LastKnownCellId & 0xFFFF0000u;
-	TArray<int32> HideBuildingIndices;
-	bool bBuildingInterior = false;
 	bool bTownLandblock = false;
 	if (Dat)
 	{
 		const auto LbInfo = Dat->GetLandblockInfo(PlayerLbKey);
 		bTownLandblock = LbInfo && LbInfo->Buildings.Num() > 0;
-		if (bIndoorCollide)
-		{
-			const int32 OccupiedBuilding=Dat->FindBuildingInfoIndexForIndoorCell(PlayerLbKey, CollideCell, WorldScale);
-			if (OccupiedBuilding != INDEX_NONE) HideBuildingIndices.Add(OccupiedBuilding);
-		}
-		bBuildingInterior = HideBuildingIndices.Num() > 0;
 	}
 	// Hide LScape while the *pawn* is indoor (retail SmartBox: no unclipped land).
 	// Viewer_cell must not own this — camera indoor at a threshold hid the plaza.
@@ -3610,7 +3623,7 @@ void UACETerrainPresenterComponent::UpdateBuildingVisibility()
 			// (PORT omitted); hiding left a white void above the arch.
 			Pair.Value->SetIndoorScenerySuppressed(false, TArray<int32>());
 			Pair.Value->SetBuildingShellsBlockPawn(bShellBlockPawn,
-				uint32(Pair.Key) == PlayerLbKey && bIndoorCollide ? HideBuildingIndices : TArray<int32>());
+				uint32(Pair.Key) == PlayerLbKey ? OccupiedBuildings : EmptyBuildings);
 		}
 	}
 	for (const auto& Pair : SpawnedChunks)
@@ -3636,8 +3649,7 @@ void UACETerrainPresenterComponent::UpdateBuildingVisibility()
 			Pair.Value->SetLandEnvCellFloorPriority(bChunkEnvFloorPriority || bIndoorCollide, Dat,
 				/*bIndoorLookOut*/ true);
 			Pair.Value->SetIndoorScenerySuppressed(false, TArray<int32>(), 0);
-			Pair.Value->SetBuildingShellsBlockPawn(bShellBlockPawn,
-				bIndoorCollide ? HideBuildingIndices : TArray<int32>(), PlayerLbKey);
+			Pair.Value->SetBuildingShellsBlockPawn(bShellBlockPawn, OccupiedBuildings, PlayerLbKey);
 		}
 	}
 

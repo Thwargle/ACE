@@ -24,6 +24,7 @@ namespace ACEAutoQuest
     };
     enum class EGateState { Missing, Closed, Open, Mismatch };
     EGateState GateState(const FGateStep& Step,const TMap<int32,FACEWorldObject>& World);
+    bool CanUseControl(const FGateStep& Step,const FACEWorldObject& Source,EGateState State);
     struct FTarget
     {
         uint32 WCID;
@@ -178,6 +179,8 @@ namespace ACEAutoQuest
         int32 SourceGuid=0,TargetGuid=0,Before=0;
         double Pending=0,NextUse=0;
         bool Confirmed=false;
+        bool CombineBusy=false;
+        int32 BusyRetries=0;
         int32 Retries=0,Gate=0;
         int32 RepliesDue=0;
         bool NeedsSpirits=false;
@@ -186,6 +189,8 @@ namespace ACEAutoQuest
         int32 HivePortal=0;
         double UsedGate=0;
         const FGateStep* Lever=nullptr;
+        uint32 ConfirmedSwitch=0;
+        const FGateStep* UnseenGate=nullptr;
         const FTask* Current() const {return Steps.IsValidIndex(Cursor)?&Steps[Cursor]:nullptr;}
         void Plan(int32 Index,int32 Offer,const TMap<uint32,int32>& Owned,uint32 Cell,int32 Submitted=0);
         void Advance();
@@ -310,6 +315,9 @@ namespace ACEAutoQuest
         double ClosestDistance=MAX_dbl,WalkedSinceProgress=0;
         int32 WalkRevision=INDEX_NONE;
         double BestWalkDistance=MAX_dbl,LastWalkAttempt=0,StalledSeconds=0;
+        uint32 RetryBlock=0;
+        FVector RetryPosition=FVector::ZeroVector;
+        int32 InteriorRetries=0;
         uint32 SightId=0;
         FVector2D SightPoint=FVector2D::ZeroVector;
         TMap<uint32,double> DeferredSightings;
@@ -340,11 +348,12 @@ namespace ACEAutoQuest
         double RetryPath=0,JumpAt=0;
         FVector Landing=FVector::ZeroVector;
         bool WaitingForGateway=false,Recovering=false,AllowGems=true,AllowRescue=false,SummonSpent=false;
-        double TravelStarted=0;
+        double TravelStarted=0,TravelReadyAt=0;
         void EnterPatrol(FVector2D Here,double Now);
         bool SearchLoop(FVector2D Here,FVector2D Goal);
         bool WaypointStalled(const FJsonObject* Intent,double Now);
         bool RetryWalk(const FACEPosition& Player,double Now);
+        bool RecoverLanding(const FACEPosition& Player,double Now);
         void Track(uint32 Id,FVector2D At,double Now);
         bool NextPatrolPoint(bool Blocked,double Now);
         bool RecoverBlockedRoute();

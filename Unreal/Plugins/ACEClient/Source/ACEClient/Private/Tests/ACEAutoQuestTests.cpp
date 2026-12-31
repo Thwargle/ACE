@@ -885,6 +885,60 @@ bool FACEAutoQuestPalenqualTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestShopExitTest,"ACE.Plugins.AutoQuest.ShopExit",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestShopExitTest::RunTest(const FString&)
+{
+    FString Directory=TEXT("C:/Turbine/Asheron's Call");
+    FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
+    if(!FPaths::FileExists(Directory/TEXT("client_cell_1.dat")))return true;
+    auto* Dat=NewObject<UACEDatSubsystem>(NewObject<UGameInstance>());
+    if(!TestTrue(TEXT("Read shop terrain"),Dat->LoadDatDirectory(Directory)))return false;
+    for(uint32 X=0xbd;X<=0xbf;++X)for(uint32 Y=0x8f;Y<=0x91;++Y)
+        if(!TestNotNull(TEXT("Shop area"),Dat->GetOrBuildLandblockMesh((X<<24)|(Y<<16))))return false;
+    FACEPosition Shop;
+    Shop.CellId=0xbe900102;Shop.Location={155.872,83.766,23.206};
+    TestTrue(TEXT("Can resume inside the merchant's shop before a footprint is drawn"),
+        Dat->IsBuildingInteriorEnvCell(Shop.CellId,100.f));
+    TestFalse(TEXT("An outdoor cell in that block is not a shop"),Dat->IsBuildingInteriorEnvCell(0xbe900034,100.f));
+    const FVector2D Here=ACEWaypoint::Coordinates(Shop);
+    const FVector2D Goal(54.8927675,10.35406625);
+    const FVector2D Start(Shop.Location);
+    TArray<FVector> Path;
+    TestTrue(TEXT("Leave the Trothyr key merchant for a distant dungeon"),
+        ACEDungeonPath::Approach(Dat,Shop.CellId,Shop.Location,
+            Start+(ACEAutoQuest::WalkPoint(Here,Goal,{})-Here)*240.,{},Path,true,nullptr,
+            Start+(Goal-Here)*240.)&&!Path.IsEmpty()&&FVector::Dist2D(Shop.Location,Path.Last())>8.);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestTrothyrTest,"ACE.Plugins.AutoQuest.Trothyr",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestTrothyrTest::RunTest(const FString&)
+{
+    FString Directory=TEXT("C:/Turbine/Asheron's Call");
+    FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
+    if(!FPaths::FileExists(Directory/TEXT("client_cell_1.dat")))return true;
+    auto* Dat=NewObject<UACEDatSubsystem>(NewObject<UGameInstance>());
+    if(!TestTrue(TEXT("Read Trothyr terrain"),Dat->LoadDatDirectory(Directory)))return false;
+    TArray<FVector> Route;
+    TestTrue(TEXT("Recover from the pit to the hammer room"),
+        ACEDungeonPath::Find(Dat,0x01fd0100,FVector(65.564,-105.982,-23.994),
+            0x01fd0107,FVector2D(61.9445,-109.383),Route,true));
+    int32 Count=0;
+    for(int32 I=1;I<Route.Num();++I)
+    {
+        if(FMath::Abs(Route[I].Z+18.)>.1||FMath::Abs(Route[I-1].Z+18.)>.1||
+            !ACEDungeonPath::JumpEdge(0x01fd0100,Route[I-1],Route[I]))continue;
+        for(double X:{65.,75.})
+            TestTrue(TEXT("Keep the jump clear of the wall trim"),
+                FMath::PointDistToSegmentSquared(FVector(X,-105,-18),Route[I-1],Route[I])>=16.);
+        ++Count;
+    }
+    TestEqual(TEXT("Cross straight to the opposite ledge"),Count,1);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestTimaruTest,"ACE.Plugins.AutoQuest.Timaru",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FACEAutoQuestTimaruTest::RunTest(const FString&)
@@ -1145,7 +1199,54 @@ bool FACEAutoQuestOutdoorPortalsTest::RunTest(const FString&)
         Walk.Portals.Refresh(Goal,World,nullptr);
         TestTrue(TEXT("Do not reuse stale coordinates after a block change"),Walk.Portals.Grid.Obstacles.IsEmpty());
     }
+    {
+        FACEPosition Stair;Stair.CellId=0xc1740105;Stair.Location={106.573,129.026,14.657};
+        FRun Run;
+        Run.Plan.Add({Map(0xc174,90.7,129.),TEXT("Cellar"),TEXT("Portal"),Map(0x13b,60,-80)});
+        auto Retry=[&]()
+        {
+            Run.Walk=Map(0xc174,105.6,129.);Run.ApproachPlanned=true;
+            Run.Gallery.Add({Run.Walk->X,Run.Walk->Y,14.});
+            return Run.RetryWalk(Stair,100.);
+        };
+        TestTrue(TEXT("Resample the interior without retiring the portal"),Retry()&&Run.Plan.Num()==1&&Run.Gallery.IsEmpty()&&Run.Avoid.IsEmpty());
+        TestTrue(TEXT("Bound retries at one obstruction"),Retry()&&!Retry());
+        Stair.Location.X-=6.;
+        TestTrue(TEXT("New position recovers independently"),Retry());
+        Run.JumpAt=99.;
+        TestFalse(TEXT("Do not replan during a jump"),Retry());
+    }
+    {
+        FACEPosition Ramp;Ramp.CellId=0x013b0218;Ramp.Location={30.,-37.785,-27.687};
+        FRun Walk;
+        Walk.NetworkCell=Ramp.CellId;
+        Walk.Gallery.Add({30.,-36.5,-30.});
+        Walk.Walk=Map(0x013b,30.,-36.5);
+        Walk.SearchPosition=Map(0x013b,30.,-37.785);
+        Walk.Plan.Add({*Walk.Walk,TEXT("Lever"),TEXT("Collection"),{}});
+        auto Move=Point(*Walk.Walk,-30.);
+        Move->SetStringField(TEXT("action"),TEXT("move"));
+        bool Stalled=false;
+        for(int I=0;I<=10;++I)Stalled|=Walk.WaypointStalled(Move.Get(),1.+I*.25);
+        TestTrue(TEXT("Detect a blocked descent inside a dungeon"),Stalled);
+        TestTrue(TEXT("Rebuild a dungeon route from the current floor"),Walk.RetryWalk(Ramp,4.)&&
+            !Walk.Walk&&Walk.Plan.IsEmpty()&&Walk.Gallery.IsEmpty());
+    }
     TestFalse(TEXT("No obstacle before the portal arrives"),Portals.Grid.Blocks(Player.Location,End));
+    {
+        FRun Gap;
+        Gap.NetworkCell=0x01c601c3;
+        Gap.Gallery={{80.,-10.,0.},{87.,-10.,0.}};
+        Gap.Landing=Gap.Gallery[1];Gap.JumpAt=10.;
+        Gap.Plan.Add({Map(0x01c6,22.,-53.),TEXT("Broken bow"),TEXT("Collection"),{}});
+        FACEPosition At;At.CellId=0x01c601cf;At.Location={90.596,-9.668,-6.};
+        TestFalse(TEXT("Reject a lower floor under the gap"),Gap.RecoverLanding(At,12.));
+        At.Location={83.,-10.,0.};
+        TestFalse(TEXT("Never assume a short jump crossed the gap"),Gap.RecoverLanding(At,12.));
+        At.Location={90.596,-9.668,.005};
+        TestTrue(TEXT("Resample the actual far landing before moving"),Gap.RecoverLanding(At,12.)&&
+            Gap.Gallery.IsEmpty()&&Gap.Plan.IsEmpty()&&Gap.RetryPath>12.);
+    }
     FACEWorldObject Portal;
     Portal.Guid=221;Portal.WeenieClassId=500;Portal.ItemType=ACEItemType::Portal;
     Portal.bHasPosition=true;Portal.Position=Goal;Portal.Position.Location.X=1;
@@ -1905,6 +2006,35 @@ bool FACEAutoQuestPolicyTest::RunTest(const FString&)
     Action.Empty();Intent->TryGetStringField(TEXT("action"),Action);Intent->TryGetStringField(TEXT("status"),Status);
     TestEqual(*FString::Printf(TEXT("UCM initiates combat (%s)"),*Status),Action,FString(TEXT("attack")));
     TestEqual(TEXT("Quest monster outranks closer rat"),Intent->GetNumberField(TEXT("target")),56.);
+    auto Mage=Read(TEXT(R"({"34":{"training":3,"current":521},"44":{"training":1,"current":101}})"));
+    auto Fighter=Read(TEXT(R"({"34":{"training":2,"current":200},"44":{"training":3,"current":450}})"));
+    auto Hammer=Read(TEXT(R"({"id":50,"wcid":2018,"name":"Trothyr's War Hammer","type":1,"identified":true,"can_wield":true,"equipped":true,"damage":30,"damage_type":4,"weapon_skill":44,"slayer":22})"));
+    auto Wand=Read(TEXT(R"({"id":51,"type":32768,"name":"Fire wand","damage_type":16,"identified":true,"can_wield":true,"equipped":false})"));
+    Fight->SetArrayField(TEXT("inventory"),{MakeShared<FJsonValueObject>(Hammer),MakeShared<FJsonValueObject>(Wand)});
+    Fight->SetArrayField(TEXT("spells"),{MakeShared<FJsonValueObject>(Read(TEXT(R"({"id":10,"name":"Fire Bolt","school":1,"category":121,"power":300,"skill":600})")))});
+    Fight->GetArrayField(TEXT("targets"))[1]->AsObject()->SetNumberField(TEXT("creature_type"),22.);
+    auto Decide=[&](const TSharedPtr<FJsonObject>& Skills)
+    {
+        Fight->SetObjectField(TEXT("skills"),Skills);
+        FACEPluginVM Policy;
+        Intent.Reset();
+        if(!Policy.Load(Source,Error)||!Policy.Step(Fight,Profile,Intent,Error,true)||!Intent)
+        {AddError(TEXT("No quest loadout decision ")+Error);return FString();}
+        return Intent->GetStringField(TEXT("action"));
+    };
+    TestEqual(TEXT("Mage replaces the worn quest hammer despite its slayer bonus"),Decide(Mage),FString(TEXT("equip")));
+    if(Intent)TestEqual(TEXT("Mage equips the casting device"),Intent->GetNumberField(TEXT("item")),51.);
+    Hammer->SetBoolField(TEXT("equipped"),false);
+    Wand->SetBoolField(TEXT("equipped"),true);
+    TestEqual(TEXT("Mage casts with quest hammer in inventory"),Decide(Mage),FString(TEXT("cast")));
+    TestEqual(TEXT("A trained fighter can still choose the hammer"),Decide(Fighter),FString(TEXT("equip")));
+    if(Intent)TestEqual(TEXT("Fighter chooses the melee weapon"),Intent->GetNumberField(TEXT("item")),50.);
+    Profile->SetBoolField(TEXT("manual_combat"),true);
+    Profile->SetStringField(TEXT("combat"),TEXT("magic"));
+    Configure(Q,Run,*Profile,12.,true);
+    TestEqual(TEXT("Manual combat choice overrides automatic skills during quests"),Decide(Fighter),FString(TEXT("cast")));
+    Configure(Q,Run,*Profile,12.,false);
+    TestEqual(TEXT("A noncombat leg still disables combat"),Profile->GetStringField(TEXT("combat")),FString(TEXT("off")));
     Run.Change(EPhase::Return,104.);
     Configure(Q,Run,*Profile,12.,true);
     TestFalse(TEXT("No looting during turn-in"),Profile->GetBoolField(TEXT("looting")));

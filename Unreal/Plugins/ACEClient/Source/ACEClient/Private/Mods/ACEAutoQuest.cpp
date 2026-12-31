@@ -18,6 +18,18 @@ EGateState GateState(const FGateStep& Step,const TMap<int32,FACEWorldObject>& Wo
     return Door->IsEthereal()?EGateState::Open:EGateState::Closed;
 }
 
+bool CanUseControl(const FGateStep& Step,const FACEWorldObject& Source,EGateState State)
+{
+    // In a dungeon Coldeve can stream the lever and its remote door in
+    // different rooms. Only a separate, authored switch may be used unseen.
+    if(Step.Pressure||!Step.GateId||!Step.SwitchId||uint32(Source.Guid)!=Step.SwitchId||
+        Source.WeenieClassId!=Step.SwitchClass||uint32(Source.Position.CellId)!=Step.Cell||
+        FVector2D::Distance(FVector2D(Source.Position.Location),Step.Point)>1.||
+        !Source.IsSelectableWorldObject())return false;
+    return State==EGateState::Closed||(State==EGateState::Missing&&
+        !Step.KeyClass&&Step.SwitchId!=Step.GateId&&!Source.IsDoor());
+}
+
 // ACE.Common StringExtensions.Pluralize, including the "us" exception.
 FString FTarget::Plural() const
 {
@@ -314,7 +326,7 @@ bool FRun::WaypointStalled(const FJsonObject* Intent,double Now)
     // buffs, recovery moves and portal detours can all interrupt a walk.
     FString Action;
     double Cell,X,Y;
-    if(NetworkCell||!Walk||!Intent||Plan.IsEmpty()||Sent||JumpAt||
+    if((NetworkCell&&Gallery.IsEmpty())||!Walk||!Intent||Plan.IsEmpty()||Sent||JumpAt||
         !Intent->TryGetStringField(TEXT("action"),Action)||Action!=TEXT("move")||
         !Intent->TryGetNumberField(TEXT("cell"),Cell)||!Intent->TryGetNumberField(TEXT("x"),X)||
         !Intent->TryGetNumberField(TEXT("y"),Y)||!Walk->Equals(Map(uint32(Cell)>>16,X,Y),.0001))
@@ -333,13 +345,54 @@ bool FRun::WaypointStalled(const FJsonObject* Intent,double Now)
     }
     else if(LastWalkAttempt>0&&Now-LastWalkAttempt<=1.)StalledSeconds+=Now-LastWalkAttempt;
     LastWalkAttempt=Now;
-    return StalledSeconds>=(ApproachPlanned?2.5:5.);
+    return StalledSeconds>=(ApproachPlanned||NetworkCell?2.5:5.);
+}
+
+bool FRun::RecoverLanding(const FACEPosition& Player,double Now)
+{
+    if(!NetworkCell||uint16(Player.CellId)<256||(uint32(NetworkCell)>>16)!=(uint32(Player.CellId)>>16)||
+       Gallery.Num()<2||!Gallery[1].Equals(Landing,.01)||!JumpAt)return false;
+    const auto& Start=Gallery[0];
+    const auto& At=Player.Location;
+    // A short drop can leave the collision cylinder caught on the lip.
+    const bool OnLip=Start.Z-Landing.Z>=4.&&FVector::Dist2D(At,Start)<=.8&&FMath::Abs(At.Z-Start.Z)<=.35;
+    // Landing momentum can carry the player past a flat gap. Only replan
+    // on the far side, close to the intended floor and line of travel.
+    const FVector2D Forward=FVector2D(Landing-Start).GetSafeNormal();
+    const FVector2D Extra(At-Landing);
+    const bool Across=FMath::Abs(At.Z-Landing.Z)<=.35&&Extra.Size()<=5.&&
+        (Forward|Extra)>0&&FMath::Abs(Forward^Extra)<=1.;
+    if(!OnLip&&!Across)return false;
+    JumpAt=0;
+    // Throw out the old route. Find must prove a fresh walkable path
+    // from this actual room before movement can resume.
+    return RetryWalk(Player,Now);
 }
 
 bool FRun::RetryWalk(const FACEPosition& Player,double Now)
 {
-    if(!Walk||NetworkCell||Plan.IsEmpty()||WaitingForPortal||WaitingForGateway||
-       Sent||JumpAt||uint16(Player.CellId)<1||uint16(Player.CellId)>64||
+    // A jump can start from a standing position without a preceding walk.
+    if((!Walk&&(!NetworkCell||Gallery.IsEmpty()))||Plan.IsEmpty()||WaitingForPortal||WaitingForGateway||Sent||JumpAt||Sequence.Pending)return false;
+    if(uint16(Player.CellId)>=256&&!Gallery.IsEmpty())
+    {
+        // A stale stair or doorway sample is not a failed portal. Start the
+        // approach again at the live floor without replaying interactions.
+        const uint32 Block=uint32(Player.CellId)>>16;
+        if(RetryBlock!=Block||FVector::Distance(RetryPosition,Player.Location)>4.)
+        {
+            InteriorRetries=0;RetryBlock=Block;RetryPosition=Player.Location;
+        }
+        if(InteriorRetries>=2)return false;
+        ++InteriorRetries;
+        if(NetworkCell)Plan.Reset(); // Rebuild the dungeon gallery in Find.
+        Gallery.Reset();Walk.Reset();ApproachPlanned=false;
+        // A combat or inventory event can wake UCM before NextDecision.
+        // Keep the pause on the route itself through those early wakes.
+        RetryPath=NetworkCell?Now+(InteriorRetries==1?1.:3.):0.;
+        LastWalkAttempt=StalledSeconds=0;Best=MAX_dbl;++Revision;
+        return true;
+    }
+    if(NetworkCell||uint16(Player.CellId)<1||uint16(Player.CellId)>64||
        (uint32(Player.CellId)>>16)!=Portals.Block)return false;
     const auto Delta=(*Walk-Map(Portals.Block,Player.Location.X,Player.Location.Y))*240.;
     if(Delta.Size()<.45||!Portals.NoteContact(Player.Location+FVector(Delta.GetSafeNormal()*1.25,0),Now))return false;
@@ -499,7 +552,12 @@ void Configure(const FQuest& Quest,const FRun& Run,FJsonObject& Profile,double H
     Defense->SetBoolField(TEXT("default"),true);Defense->SetNumberField(TEXT("priority"),1);
     Monsters.Add(MakeShared<FJsonValueObject>(Defense));
     Profile.SetArrayField(TEXT("monsters"),Monsters);
-    Profile.SetStringField(TEXT("combat"),Engage?TEXT("auto"):TEXT("off"));
+    FString Mode;
+    bool Manual=false;
+    const bool Fixed=Profile.TryGetBoolField(TEXT("manual_combat"),Manual)&&Manual&&
+        Profile.TryGetStringField(TEXT("combat"),Mode)&&
+        (Mode==TEXT("magic")||Mode==TEXT("melee")||Mode==TEXT("missile"));
+    if(!Engage||!Fixed)Profile.SetStringField(TEXT("combat"),Engage?TEXT("auto"):TEXT("off"));
     Profile.SetBoolField(TEXT("approach"),true);
     Profile.SetNumberField(TEXT("radius"),Hunt?30:6);
     Profile.SetNumberField(TEXT("approach_range"),Hunt?45:6);

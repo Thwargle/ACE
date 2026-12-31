@@ -2141,7 +2141,7 @@ bool UACEPluginSubsystem::Tick(float)
             if(TraceQuest)
             {
                 const auto Action=String(Intent,TEXT("action"));
-                if(Action==TEXT("attack")||Action==TEXT("cast")||Action==TEXT("use_item")||Action==TEXT("recall")||Action==TEXT("use_world")||
+                if(Action==TEXT("attack")||Action==TEXT("cast")||Action==TEXT("equip")||Action==TEXT("use_item")||Action==TEXT("recall")||Action==TEXT("use_world")||
                     Action==TEXT("open_corpse")||Action==TEXT("loot")||Action==TEXT("close_corpse")||Action==TEXT("identify"))
                 {
                     double Value=0;
@@ -2170,7 +2170,9 @@ bool UACEPluginSubsystem::Tick(float)
             {
                 MovementOwner.Empty();MoveExpires=0;FaceHeading.Reset();
                 AutoQuest->Status=TEXT("Route blocked. Looking for another way out...");
-                P->NextDecision=FPlatformTime::Seconds()+.25;
+                // Let the character stop and settle on a ramp before asking
+                // for another route from its corrected ground position.
+                P->NextDecision=FPlatformTime::Seconds()+(AutoQuest->Run.NetworkCell?1.:.25);
                 ScheduleDecisionWake(P->NextDecision);
             }
             else Stop(P->Id,TEXT("Auto Quest stopped. UCM could not navigate to the next waypoint."));

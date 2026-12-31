@@ -14,6 +14,8 @@
 #include "TimerManager.h"
 #include "Blueprint/GameViewportSubsystem.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
+#include "Components/ScaleBox.h"
+#include "Components/CanvasPanelSlot.h"
 #include "Engine/GameViewportClient.h"
 #include "Components/EditableTextBox.h"
 #include "Components/WidgetSwitcher.h"
@@ -121,6 +123,22 @@ bool FACELauncherWidgetTest::RunTest(const FString&)
     TStrongObjectPtr<UACELoginWidget> Owner(CreateWidget<UACELoginWidget>(GI,UACELoginWidget::StaticClass())); auto* W=Owner.Get();
     W->ProfilePath=FPaths::ProjectSavedDir()/TEXT("Automation/Launcher/Widget-")+FGuid::NewGuid().ToString()+TEXT(".dat");
     auto Slate=W->TakeWidget();
+    for(const FVector2D Size:{FVector2D(1280,800),FVector2D(2560,1440),FVector2D(740,1000)})
+    {
+        W->UpdateLobbyLayout(Size);
+        W->ForceLayoutPrepass();
+        const float FirstScale=W->ResponsiveScale->GetUserSpecifiedScale();
+        const auto* Slot=CastChecked<UCanvasPanelSlot>(W->DashboardSize->Slot);
+        const FMargin FirstFrame=Slot->GetOffsets();
+        TestTrue(TEXT("Launcher scale is ready before the first tick"),
+            FMath::IsNearlyEqual(FirstScale,float(FMath::Min(Size.X/800.,Size.Y/960.))));
+        TestTrue(TEXT("Initial dashboard is centered and fits"),FirstFrame.Right*FirstScale<=Size.X&&
+            FMath::IsNearlyZero(FirstFrame.Left*2.f+FirstFrame.Right));
+        W->NativeTick(FGeometry::MakeRoot(Size,FSlateLayoutTransform()),.016f);
+        TestEqual(TEXT("First tick preserves launch scale"),W->ResponsiveScale->GetUserSpecifiedScale(),FirstScale);
+        TestTrue(*FString::Printf(TEXT("First tick preserves dashboard margins at %.0fx%.0f (bottom %.4f -> %.4f)"),
+            Size.X,Size.Y,FirstFrame.Bottom,Slot->GetOffsets().Bottom),Slot->GetOffsets()==FirstFrame);
+    }
     const auto* PluginNav=W->NavigationButtons.FindByPredicate([](const auto& Button){return Button->Action==TEXT("plugins");});
     if(!TestTrue(TEXT("Plugin Manager shares the main navigation bar with Updates"),
         PluginNav && (*PluginNav)->GetParent()==W->UpdateNavButton->GetParent()))return false;
