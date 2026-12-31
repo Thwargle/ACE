@@ -589,6 +589,16 @@ void UACEPluginSubsystem::Discover()
             if (!P || Find(P->Id) || (Root == CatalogRoot && !P->Id.Equals(Dir,ESearchCase::CaseSensitive)))
             { Notice += (Error.IsEmpty() ? TEXT("Skipped invalid, duplicate, or incompatible plugin: ") + Dir : Error) + TEXT("\n"); continue; }
             const FString Id = P->Id;
+            if(Id==TEXT("autoquest"))
+            {
+                const bool Verified=Root==CatalogRoot&&IFileManager::Get().FileExists(*(Directory/TEXT("official.txt")));
+                if((!Verified&&!(GIsAutomationTesting&&Plugin&&Root==Plugin->GetBaseDir()/TEXT("ClientMods")))||
+                    !ACEAutoQuest::LoadPackage(Directory,Error))
+                {
+                    Notice+=(Error.IsEmpty()?FString(TEXT("Install official Auto Quest from Plugin Manager.")):Error)+TEXT("\n");
+                    continue;
+                }
+            }
             P->Directory = Directory;
             P->ChatCursor = ChatResume.FindRef(Id);
             P->bBundledUCM = Plugin && Dir==TEXT("ucm") && Id==TEXT("ucm") && P->Api==1 &&
@@ -608,17 +618,21 @@ void UACEPluginSubsystem::Discover()
         }
     }
 #if WITH_EDITOR
-    // Preview the unpublished panel locally. Packaged clients use normal Plugin Manager installs.
-    if(Plugin&&!Find(TEXT("autoquest"))&&!GIsAutomationTesting)
+    // Use the source package for editor previews when no managed revision is installed.
+    if(Plugin&&!Find(TEXT("autoquest"))&&!GIsAutomationTesting&&ACEPluginCatalog::ActiveDirectory(UserDirectory(),TEXT("autoquest")).IsEmpty())
     {
         const FString Dir=Plugin->GetBaseDir()/TEXT("ClientMods/autoquest");
         FString Error;
         if(auto Panel=ParsePluginManifest(Read(Dir/TEXT("plugin.json")),Error))
         {
+            if(!ACEAutoQuest::LoadPackage(Dir,Error))Notice+=Error;
+            else
+            {
             Panel->Directory=Dir;
             Panel->Profile=MakeShared<FJsonObject>();
             Panel->Enabled=String(Settings,TEXT("autoquest"))==TEXT("enabled:");
             Plugins.Add(Panel);
+            }
         }
     }
 #endif

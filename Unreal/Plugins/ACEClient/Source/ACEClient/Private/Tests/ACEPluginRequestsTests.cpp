@@ -682,6 +682,96 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
         for(int32 Id=1247;Id<=1250;++Id)Objects.Remove(int32(0x80001000u+Id));
     }
 
+    // Exercise every Warden with both an empty pack and the exact selected
+    // proof. Use the real policy and DAT pathfinder. Simulate the server only.
+    const auto ReplayHub=[&]()
+    {
+        using namespace ACEAutoQuest;
+        TGuardValue<TMap<FString,FStamp>> Preserve(A->Stamps,{});
+        TGuardValue<int32> PreserveOffer(A->SelectedOffer,0);
+        int32 Wardens=0,Inspections=0;
+        for(int32 Index=0;Index<All.Num();++Index)
+        {
+            const auto& Entry=All[Index];
+            if(!Entry.HubCell)continue;
+            ++Wardens;
+            for(int32 Choice=0;Choice<Entry.Offers.Num();++Choice)
+            {
+                const auto& Offer=Entry.Offers[Choice];
+                const auto Check=[&](const TCHAR* Label,bool OK)
+                {
+                    return Test.TestTrue(*FString::Printf(TEXT("%s [%u] %s (%s)"),*Entry.Name,Offer.WCID,Label,*A->Status),OK);
+                };
+                auto Arrive=[&]()
+                {
+                    PlayerPosition.CellId=Entry.HubCell;PlayerPosition.Location=Entry.Briefing.Point;
+                    NPC.WeenieClassId=Entry.NPC;NPC.Name=Entry.Contact;NPC.Position=PlayerPosition;
+                    Objects.Add(NPC.Guid,NPC);
+                };
+                A->Stamps.Reset();A->Selected=Index;A->SelectedOffer=Choice;
+                PlayerPosition.CellId=0x8a020212;
+                PlayerPosition.Location={58.6391,-89.9231,HubLanding.Origin.Z};
+                H->BeginAutoQuest(Index);
+                TickQuest();
+                Check(TEXT("route to briefing"),A->Running&&A->Run.PortalCell==Entry.HubCell&&!A->Run.Gallery.IsEmpty());
+                Arrive();
+                auto Request=TickQuest();
+                if(Check(TEXT("request access"),Request&&Request->HasField(TEXT("item"))&&
+                    Request->GetNumberField(TEXT("item"))==NPC.Guid&&Request->GetStringField(TEXT("action"))==TEXT("use_world")))
+                {
+                    C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid+100,Entry.Briefing.Reply);
+                    Check(TEXT("ignore another Warden"),!A->Run.Sequence.Confirmed);
+                    C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid,Entry.Briefing.Reply);
+                    TickQuest();
+                    Check(TEXT("access only"),A->Stamps.Contains(Entry.Access)&&!A->Stamps.Contains(Entry.Flag));
+                    Objects.Remove(NPC.Guid);TickQuest();
+                    if(Check(TEXT("walk to exit"),A->Running&&A->Run.PortalWCID&&A->Run.PortalCell&&
+                        !A->Run.Gallery.IsEmpty()&&!A->Run.Plan.IsEmpty()&&A->Run.Plan[0].TravelExit.IsSet()))
+                    {
+                        const auto HubLeg=A->Run.Plan[0];
+                        const auto LandingCell=A->Run.Travel.Destination;
+                        PlayerPosition.CellId=A->Run.PortalCell;
+                        PlayerPosition.Location=FVector((HubLeg.Coordinates-Map(0x8a02,0,0))*240.,A->Run.Gallery.Last().Z);
+                        Portal.Position=PlayerPosition;Portal.ItemUseable=48;
+                        Portal.Name=HubLeg.Name;Portal.WeenieClassId=A->Run.PortalWCID;
+                        Objects.Add(Portal.Guid,Portal);
+                        const auto UseExit=TickQuest();
+                        Check(TEXT("use Warden portal"),UseExit&&UseExit->HasField(TEXT("item"))&&
+                            UseExit->GetNumberField(TEXT("item"))==Portal.Guid&&A->Run.WaitingForPortal);
+                        Objects.Remove(Portal.Guid);
+                        PlayerPosition.CellId=LandingCell;
+                        PlayerPosition.Location=FVector((*HubLeg.TravelExit-Map(LandingCell>>16,0,0))*240.,0.);
+                        ++TeleportSeq;
+                        TickQuest();
+                        // A landing inside the patrol radius advances directly to
+                        // searching and consumes that leg on the same tick.
+                        Check(TEXT("recognize arrival"),A->Running&&!A->Run.WaitingForPortal&&
+                            (!A->Run.Plan.IsEmpty()||(A->Run.Patrolling&&A->Run.Patrol>0)));
+                    }
+                }
+                H->Stop(TEXT("ucm"),TEXT("Test"));
+                A->Stamps.Reset();A->SelectedOffer=Choice;
+                auto Evidence=Clay;Evidence.Guid=1198;Evidence.WeenieClassId=Offer.WCID;Evidence.Name=Offer.Item;
+                Objects.Add(Evidence.Guid,Evidence);Arrive();
+                H->BeginAutoQuest(Index);
+                auto HandIn=TickQuest();
+                if(Check(TEXT("inspect exact proof"),HandIn&&HandIn->HasField(TEXT("item"))&&
+                    HandIn->GetNumberField(TEXT("item"))==Evidence.Guid&&HandIn->GetNumberField(TEXT("target"))==NPC.Guid))
+                {
+                    C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid,Entry.Reward);
+                    TickQuest();
+                    if(Check(TEXT("reward and timer"),!A->Running&&A->Stamps.Contains(Entry.Flag)&&Objects.Contains(Evidence.Guid)))
+                        ++Inspections;
+                }
+                H->Stop(TEXT("ucm"),TEXT("Test"));
+                Objects.Remove(NPC.Guid);Objects.Remove(Evidence.Guid);
+            }
+        }
+        Test.TestEqual(TEXT("All Hub Wardens exercised"),Wardens,22);
+        Test.TestEqual(TEXT("All accepted proofs inspected"),Inspections,39);
+    };
+    ReplayHub();
+
     // Reports share their display name. A different report in a pack must
     // never stop the trip or be offered in place of the selected one.
     const int32 Report=All.IndexOfByPredicate([](const auto& Entry)

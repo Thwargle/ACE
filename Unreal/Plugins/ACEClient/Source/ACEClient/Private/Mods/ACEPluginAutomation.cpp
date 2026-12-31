@@ -1996,7 +1996,7 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
             {
                 if(!AutoQuest||!AutoQuest->Running)return true;
                 const auto& Run=AutoQuest->Run;
-                const auto Steps=ACEAutoQuest::Catalog()[Run.Index].Gates;
+                const auto& Steps=ACEAutoQuest::Catalog()[Run.Index].Gates;
                 const auto* Task=Run.Sequence.Current();
                 const auto* Step=Run.Sequence.Lever;
                 if(!Step&&Task&&Task->Kind==ACEAutoQuest::ETask::Gate)

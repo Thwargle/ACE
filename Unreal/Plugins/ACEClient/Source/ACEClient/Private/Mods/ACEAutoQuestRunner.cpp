@@ -27,7 +27,11 @@ static FString CachePath(const FString& Root,const FACEAutoQuestState& State)
 // access or an in-progress quest stage across sessions.
 static const TMap<FString,bool>& CachedTimers()
 {
-    static const auto Timers=[]{
+    static uint64 Loaded=0;
+    static TMap<FString,bool> Timers;
+    if(Loaded!=PackageRevision())
+    {
+        Loaded=PackageRevision();
         TMap<FString,bool> Keys;
         for(const auto& Q:Catalog())
         {
@@ -41,8 +45,8 @@ static const TMap<FString,bool>& CachedTimers()
         for(uint32 Item:Tower::Pickups)Keys.Add(ComponentFlag(Item),false);
         Keys.Add(TEXT("temoscepterwait"),false);
         Keys.Add(TEXT("jawaqheadwait"),false);
-        return Keys;
-    }();
+        Timers=MoveTemp(Keys);
+    }
     return Timers;
 }
 
@@ -333,7 +337,7 @@ static TMap<uint32,int32> DeliveryStock(UACEClientSubsystem* C,const FACEAutoQue
 
 static int32 SpiritTask()
 {
-    static const int32 Index=Catalog().IndexOfByPredicate([](const FQuest& Q){return Q.NPC==37602;});
+    const int32 Index=Catalog().IndexOfByPredicate([](const FQuest& Q){return Q.NPC==37602;});
     return Index;
 }
 
@@ -356,6 +360,7 @@ static FString CheckSteps(UACEClientSubsystem* C,const FACEAutoQuestState& A,int
     const auto& Offer=Quest.Offers[Choice];
     FSequence Seq;
     Seq.Plan(Index,Choice,DeliveryStock(C,A,Quest),Cell);
+    if(!Seq.Error.IsEmpty())return Seq.Error;
     const int64 Now=FDateTime::UtcNow().ToUnixTimestamp();
     auto Locked=[&](const FString& Key){const auto* S=A.Stamps.Find(Key);return !Key.IsEmpty()&&S&&S->Locked(Now);};
     if(Locked(ComponentFlag(Offer.WCID))&&!Ingredient(C,Offer.WCID))return Offer.Item+TEXT(" pickup is on cooldown");
@@ -425,33 +430,13 @@ static FCollectionSite TrialExit(uint32 Crystal,uint32 Cell)
 }
 
 // These switches are paired by ACE landblock_instance_link, not proximity.
-// In the Halls each door has two remote controls. Use the one on the
-// approach side, before entering its passage.
-static const FGateStep LinkedDoors[]={
-    {TEXT("Guardian switch"),0x01cc0161,{53.9514,-68.4512},0x701cc025,285,0x701cc024,2179},
-    {TEXT("West lower switch"),0x02a902a1,{55.1073,-203.781},0x702a907d,285,0x702a9097,4139},
-    {TEXT("West upper switch"),0x02a902e1,{50,-154.394},0x702a9096,285,0x702a9099,4139},
-    {TEXT("East upper switch"),0x02a90359,{110,-145.601},0x702a90a9,285,0x702a90a3,4139},
-    {TEXT("East lower switch"),0x02a902ca,{106.193,-205.112},0x702a9091,285,0x702a90aa,4139}
-};
 
 // ACE resets the doors during long fights. Use the exit control when
 // trapped inside a room, or retrace to an already completed switch on
 // the approach side. Never activate a later room out of sequence.
 static const FGateStep* ResetControl(const FQuest& Quest,const FSequence& Sequence,uint32 Door,uint32 Cell)
 {
-    static const FGateStep Exits[]={
-        {TEXT("South room exit"),0x013b0142,{25.6038,-46.4049},0x7013b00e,286,0x7013b00f,2179,0,-60},
-        {TEXT("Northeast exit"),0x644a03b0,{145.61,4.07},0x7644a065,286,0x7644a066,2179},
-        {TEXT("Southwest exit"),0x644a0399,{127.82,-15.61},0x7644a060,286,0x7644a061,2179},
-        {TEXT("East exit"),0x644a03b3,{154.4,-10.3},0x7644a068,286,0x7644a069,2179},
-        {TEXT("Northwest exit"),0x644a0393,{127.75,4.39},0x7644a059,286,0x7644a05a,2179},
-        {TEXT("West exit"),0x644a0396,{134.4,-13.91},0x7644a05c,286,0x7644a05e,2179},
-        {TEXT("Southeast exit"),0x644a03b6,{154.4,-18.72},0x7644a06b,286,0x7644a06c,2179},
-        {TEXT("North passage exit"),0x644a0197,{137.07,-25.6},0x7644a076,286,0x7644a00f,2179,0,-36},
-        {TEXT("South passage exit"),0x644a019c,{142.63,-74.39},0x7644a077,286,0x7644a011,2179,0,-36},
-        {TEXT("Inner chamber exit"),0x644a0229,{35.61,-46.78},0x7644a11b,286,0x7644a033,2180,0,-18}
-    };
+    const auto Exits=ExitControls();
     for(const auto& Exit:Exits)if(Exit.GateId==Door&&Exit.Cell==Cell)return &Exit;
     for(int32 I=0;I<Sequence.Cursor;++I)
     {
@@ -462,25 +447,6 @@ static const FGateStep* ResetControl(const FQuest& Quest,const FSequence& Sequen
         if(Control&&Control->GateId==Door&&!Control->KeyClass&&!Control->Pressure)return Control;
     }
     return nullptr;
-}
-
-static uint32 DoorKey(uint32 Door)
-{
-    switch(Door)
-    {
-        case 1244:return 1248;
-        case 1245:return 1249;
-        case 1246:return 1250;
-        case 1260:return 1266;
-        case 1261:return 1267;
-        case 1262:return 1268;
-        case 1526:return 1532;
-        case 7885:return 1533;
-        case 2192:return 2193;
-        case 5018:return 5021;
-        case 6881:return 6880;
-        default:return 0;
-    }
 }
 
 // A target can be visible through a barred door. Handing it to combat
@@ -643,6 +609,7 @@ FString UACEPluginSubsystem::AutoQuestRestriction(int32 Index,bool CheckOffer) c
         if((A.Unsupported||!A.Received)&&(Books.Contains(37614)||Books.Contains(37615)||Books.Contains(37616)))
             return TEXT("Refresh timers to verify which books Jondor already copied");
         Seq.Plan(Index,0,Books,Here.CellId,A.Stamps.FindRef(TEXT("jondorturnin")).Count);
+        if(!Seq.Error.IsEmpty())return Seq.Error;
         if(!Seq.Current())return TEXT("All manifestos credited. Refresh timers.");
         const auto Now=FDateTime::UtcNow().ToUnixTimestamp();
         if(Seq.NeedsSpirits)
@@ -811,6 +778,7 @@ void UACEPluginSubsystem::BeginAutoQuest(int32 Index)
         A.Run.Sequence.Plan(A.Run.Index,A.Run.Offer,{},WaypointPlayerPosition().CellId);
         if(A.Run.Sequence.Current())First=EPhase::Hunt;
     }
+    if(!A.Run.Sequence.Error.IsEmpty()){A.Status=A.Run.Sequence.Error;return;}
     A.Run.Change(First,A.Run.Started);
     A.Running=true;
     if(!Start(TEXT("ucm"))){A.Finish(TEXT("Unable to start UCM. ")+Notice);return;}
@@ -874,6 +842,18 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         return true;
     }
     auto& Seq=Run.Sequence;
+    if(!Seq.Error.IsEmpty())return Halt(Seq.Error);
+    const auto& HubQuest=Catalog().IsValidIndex(Run.Followup)&&Catalog()[Run.Followup].HubCell?Catalog()[Run.Followup]:Q;
+    // The Warden stamps portal access separately from the reward. A prerequisite
+    // exchange can temporarily replace the selected quest in Run.Index.
+    if(HubQuest.HubCell&&(uint32(Position.CellId)>>16)==0x8a02&&Run.Phase==EPhase::Hunt&&
+        !Run.WaitingForPortal&&!Run.WaitingForGateway&&!Seq.Pending&&!Run.Sent&&
+        !A.Stamps.FindRef(HubQuest.Access).Locked(UnixNow)&&
+        (!Seq.Current()||Seq.Current()->Contact!=&HubQuest.Briefing))
+    {
+        Seq.Steps.Insert(FTask{ETask::Visit,0,1,0,HubQuest.NPC,INDEX_NONE,0,&HubQuest.Briefing},Seq.Cursor);
+        Seq.Destination={};Seq.Objective={};Run.Change(EPhase::Hunt,Now);
+    }
     Run.LocateHive(Position,Session->GetWorldObjects(),Now);
     const FTask* Task=Seq.Current();
     const uint32 Block=uint32(Position.CellId)>>16;
@@ -883,8 +863,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     const bool IsTower=!Q.Gates.IsEmpty();
     const bool Crest=IsTower&&Task&&Task->Output==25977;
     const bool Boss=IsTower&&Task&&Task->Kind==ETask::Collect&&Tower::Tassel(Task->Output);
-    const bool Folthid=Q.NPC==42130;
-    const bool Briefing=Folthid&&Task&&Task->Kind==ETask::Visit&&Task->Target==Q.NPC;
+    const bool Briefing=Task&&Task->Contact==&HubQuest.Briefing;
     const FGateStep* Gate=nullptr;
     if(Task&&Task->Kind==ETask::Gate)
     {
@@ -965,9 +944,9 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
                 if(Bits==7){A.Stamps.Remove(TEXT("jondorturnin"));Run.Reward=true;}
             }
         }
-        const bool Intro=Task->Contact&&!Task->Output&&Q.Offers.IsEmpty()&&!Q.Research();
+        const bool Intro=!Briefing&&Task->Contact&&!Task->Output&&Q.Offers.IsEmpty()&&!Q.Research();
         if(Intro&&!Q.Prerequisite.IsEmpty())A.Stamps.Add(Q.Prerequisite,FStamp{1,1,UnixNow,0});
-        if(Briefing)A.Stamps.Add(TEXT("fachubfolthidportal_flag"),FStamp{1,1,UnixNow,0});
+        if(Briefing)A.Stamps.Add(HubQuest.Access,FStamp{1,1,UnixNow,0});
         Seq.Advance();
         if(Seq.FinishedWeapon){Run.Patrolling=false;Run.Searched.Reset();Run.SightId=0;Run.Defense={};}
         Run.Change(Intro&&!Seq.Current()?EPhase::Meet:EPhase::Hunt,Now);Run.Patrol=0;Run.Teleport=INDEX_NONE;Run.ItemGuid=0;
@@ -1646,13 +1625,11 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             A.RefreshStones(Now,true);
         }
         if(Briefing&&Block==0x8a02)
-            Run.Plan.Add({Goal,Q.Contact,TEXT("Walk"),{}});
-        else if(Folthid&&Hunt&&Block==0x8a02)
+            Run.Plan.Add({Goal,HubQuest.Contact,TEXT("Walk"),{}});
+        else if(HubQuest.HubCell&&Hunt&&Block==0x8a02)
         {
-            if(!Run.Access.Contains(TEXT("fachubfolthidportal_flag"))||Run.Avoid.Contains(Map(0x8a02,80,-80).ToString()))
-                return Halt(TEXT("Folthid Estate portal unavailable. Check Warden access."));
-            Run.Plan.Add({Map(0x8a02,80,-80),TEXT("Folthid Estate"),TEXT("Portal"),Map(0xc274,94.5394,81.4253)});
-            Run.PortalCell=0x8a0201e3;Run.PortalWCID=42158;Run.Travel.Destination=0xc274001c;
+            if(!HubExit(Run,HubQuest.Access,Goal,C->GetPlayerVitalsView().Level))
+                return Halt(TEXT("Facility Hub exit unavailable. Check Warden access."));
         }
         else if(LeaveTimaru)
         {
@@ -1745,9 +1722,9 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         }
         Run.Recovering=false;
         if(Run.Plan.IsEmpty())return Halt(TEXT("Waypoint found no connected outdoor route to ")+ACEWaypoint::Format(Goal));
-        if(Run.NetworkCell&&Run.Travel.Kind==ETravel::None&&(Run.Plan[0].TravelExit||Q.HubCell||InsideSite))
+        if(Run.NetworkCell&&Run.Travel.Kind==ETravel::None&&(Run.Plan[0].TravelExit||Briefing||Q.HubCell||InsideSite))
         {
-            if(!Run.Plan[0].TravelExit&&!InsideSite)Run.PortalCell=Q.HubCell;
+            if(!Run.Plan[0].TravelExit&&!InsideSite)Run.PortalCell=Briefing?HubQuest.HubCell:Q.HubCell;
             const auto Local=(Run.Plan[0].Coordinates+FVector2D(101.95,101.95))*240.
                 -FVector2D((Block>>8)*192.,(Block&255)*192.);
             if(!ACEDungeonPath::Find(GetGameInstance()->GetSubsystem<UACEDatSubsystem>(),Run.NetworkCell,
@@ -1831,7 +1808,10 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     TOptional<double> TargetZ;
     uint32 TargetCell=0;
     double Nearest=Portal?4.:45.;
-    if((Portal||!Hunt||TradeRubble)&&Meters(Here,Goal)<120.)
+    // Contacts can be reached before all intermediate path points are
+    // consumed (a moving NPC, a short detour or a position correction).
+    const bool Visiting=Hunt&&Task&&Task->Contact;
+    if((Portal||!Hunt||Visiting)&&Meters(Here,Goal)<120.)
     {
         for(const auto& Pair:Session->GetWorldObjects())
         {
@@ -1844,7 +1824,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
                 if(!Keeper&&!(O.ItemType&ACEItemType::Portal)&&!(O.ObjectDescriptionFlags&ACEObjectDescFlag::Portal))continue;
                 if(O.WeenieClassId!=Run.PortalWCID||O.Name!=Leg.Name||(Seq.HivePortal&&Pair.Key!=Seq.HivePortal))continue;
             }
-            else if(TradeRubble){if(O.WeenieClassId!=Task->Target||O.Name!=Task->Contact->Name)continue;}
+            else if(Visiting){if(O.WeenieClassId!=Task->Target||O.Name!=Task->Contact->Name)continue;}
             else if(O.WeenieClassId!=Q.NPC||O.Name!=Q.Contact)continue;
             const auto At=ACEWaypoint::Coordinates(O.Position);
             const double Offset=Meters(At,Leg.Coordinates);
@@ -1956,7 +1936,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             }
             const uint32 Key=DoorKey(Door.WeenieClassId);
             const auto* Switch=ResetControl(Q,Seq,Pair.Key,Position.CellId);
-            if(!Switch)Switch=Algo::FindBy(LinkedDoors,uint32(Pair.Key),&FGateStep::GateId);
+            if(!Switch)Switch=Algo::FindBy(LinkedControls(),uint32(Pair.Key),&FGateStep::GateId);
             if(Gate&&uint32(Pair.Key)==Gate->GateId)continue;
             if(!Key&&!Switch)continue;
             // Check the next few metres of our actual route, including bends.
@@ -2021,7 +2001,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         };
         // Never let the normal nine-metre use approach bypass a corner.
         // Only hand off early once inside the actual destination cell.
-        if(Object&&(!Hunt||TradeRubble)&&(!Portal||Keeper)&&TargetZ&&
+        if(Object&&(!Hunt||Visiting)&&(!Portal||Keeper)&&TargetZ&&
            WithinTalkRange(Position,TargetCell,Meters(Here,Goal),*TargetZ))
             Run.Gallery.Reset();
         else if(Run.NetworkCell&&Object&&uint32(Position.CellId)==Run.PortalCell&&Meters(Here,Goal)<2.)
@@ -2184,6 +2164,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             {
                 const auto& O=Pair.Value;
                 if(O.WeenieClassId!=Wanted||O.bIsPlayer||!O.IsSelectableWorldObject()||
+                    (Briefing&&uint32(O.Position.CellId)!=HubQuest.HubCell)||
                     Meters(Here,ACEWaypoint::Coordinates(O.Position))>3.||FMath::Abs(O.Position.Location.Z-Position.Location.Z)>3.)continue;
                 if(Task->Kind==ETask::Purchase)
                 {

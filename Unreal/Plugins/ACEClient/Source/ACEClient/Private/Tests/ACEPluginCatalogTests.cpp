@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Mods/ACEPluginCatalog.h"
+#include "Mods/ACEAutoQuest.h"
 #include "Mods/ACEPluginDesktop.h"
 #include "Mods/ACEPluginFiles.h"
 #include "Mods/ACEPluginIcon.h"
@@ -211,6 +212,40 @@ bool FACEPluginCatalogTest::RunTest(const FString&)
             }
             Button->SimulateClick();
             TestFalse(TEXT("Clicking the icon again closes the panel"),Dock->IsOpen(Quest->Id));
+        }
+        // Only the Lua planner changes. A bad replacement must leave the
+        // installed script usable, then a good replacement must change the
+        // next plan without a process restart or a second consent.
+        {
+            using namespace ACEAutoQuest;
+            const auto* Record=Draft.FindByPredicate([](const FEntry& Row){return Row.Id==TEXT("autoquest");});
+            FString Body;
+            TSharedPtr<FJsonObject> Bundle;
+            if(!Record||!FFileHelper::LoadFileToString(Body,*(Fixtures/TEXT("autoquest.acplugin")))||
+               !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Body),Bundle))return false;
+            auto ReplacePlanner=[&](const FString& Code)
+            {
+                auto NewEntry=*Record;
+                Bundle->GetObjectField(TEXT("files"))->SetStringField(TEXT("main.lua"),FBase64::Encode(Code));
+                FString Payload;
+                FJsonSerializer::Serialize(Bundle.ToSharedRef(),TJsonWriterFactory<>::Create(&Payload));
+                FTCHARToUTF8 Utf8(*Payload);
+                TArray<uint8> File(reinterpret_cast<const uint8*>(Utf8.Get()),Utf8.Length());
+                uint8 Digest[SHA256_DIGEST_LENGTH];SHA256(File.GetData(),File.Num(),Digest);
+                NewEntry.Digest=BytesToHex(Digest,sizeof(Digest)).ToLower();NewEntry.Bytes=File.Num();
+                return Install(*Host,NewEntry,File,Error);
+            };
+            const FString Before=PackageRoot();
+            TestFalse(TEXT("Reject broken planner"),ReplacePlanner(TEXT("return function(")));
+            TestEqual(TEXT("Keep last working planner"),ActiveDirectory(Root,Quest->Id),Before);
+            if(!TestTrue(TEXT("Activate revised planner"),ReplacePlanner(TEXT("return function(s) return {state={steps={{kind='collect',output=1248,count=3}}}} end"))))return false;
+            TestTrue(TEXT("Use new immutable revision"),PackageRoot()!=Before&&Host->Find(Quest->Id)&&Host->Find(Quest->Id)->Enabled);
+            FSequence NewPlan;
+            NewPlan.Plan(0,0,{},0);
+            TestTrue(TEXT("Plan comes from installed Lua"),NewPlan.Error.IsEmpty()&&NewPlan.Current()&&
+                NewPlan.Current()->Output==1248&&NewPlan.Current()->Count==3);
+            TArray<uint8> Original;
+            if(!FFileHelper::LoadFileToArray(Original,*(Fixtures/TEXT("autoquest.acplugin")))||!Install(*Host,*Record,Original,Error))return false;
         }
         TestTrue(TEXT("Uninstall the draft without affecting UCM"),Remove(*Host,Quest->Id,Error)&&!Host->Find(Quest->Id)&&Host->Find(UCM->Id).IsValid());
         TestTrue(TEXT("Remove the UCM fixture"),Remove(*Host,UCM->Id,Error));

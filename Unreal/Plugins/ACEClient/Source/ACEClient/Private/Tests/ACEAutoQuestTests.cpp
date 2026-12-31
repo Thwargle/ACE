@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Algo/Find.h"
 #include "Mods/ACEAutoQuest.h"
 #include "Mods/ACEAutoCraft.h"
 #include "Mods/ACEDungeonPath.h"
@@ -1285,7 +1286,7 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
     TArray<FString> Lines;
     const auto Module=IPluginManager::Get().FindPlugin(TEXT("ACEClient"));
     const FString Root=Module->GetBaseDir()/TEXT("ClientMods/autoquest");
-    FFileHelper::LoadFileToStringArray(Lines,*(Root/TEXT("portals.tsv")));
+    FFileHelper::LoadFileToStringArray(Lines,*(Root/TEXT("data/portals.txt")));
     int TownCount=0;
     const double Started=FPlatformTime::Seconds();
     for(const auto& Line:Lines)
@@ -1306,7 +1307,7 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
     }
     TestEqual(TEXT("Town Network portal approaches"),TownCount,47);
     Lines.Reset();
-    FFileHelper::LoadFileToStringArray(Lines,*(Root/TEXT("travel.tsv")));
+    FFileHelper::LoadFileToStringArray(Lines,*(Root/TEXT("data/travel.txt")));
     int32 Count=0;
     for(const auto& Line:Lines)
     {
@@ -1359,12 +1360,30 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
         }
     }
     TestEqual(TEXT("All Warden approaches"),Wardens,22);
+    // Keep the actual DAT paths available for comparison against ACE
+    // landblock_instance and door lock tables without using a character.
+    const bool AuditPaths=FParse::Param(FCommandLine::Get(),TEXT("AutoQuestAudit"));
+    FString Paths;
+    auto SavePath=[&](uint32 Block,uint32 From,uint32 To,FVector Start)
+    {
+        if(!AuditPaths)return;
+        auto Record=[&](FVector P)
+        {
+            Paths+=FString::Printf(TEXT("%u\t%u\t%u\t%.4f\t%.4f\t%.4f\n"),Block,From,To,P.X,P.Y,P.Z);
+        };
+        Record(Start);
+        for(const auto& P:Points)Record(P);
+    };
     for(const auto& Site:CollectionSites())
     {
         if(!Site.Portal)continue;
         const auto Label=FString::Printf(TEXT("%s - %u"),Site.Entrance,Site.Item);
         TestTrue(*Label,Site.Contains(Site.EntryCell)&&!Site.Contains(0x8a020212));
-        if(TestTrue(*Label,ACEDungeonPath::Find(Dat,Site.EntryCell,Site.Arrival,Site.Cell,FVector2D(Site.Point),Points,true)))++Sites;
+        if(TestTrue(*Label,ACEDungeonPath::Find(Dat,Site.EntryCell,Site.Arrival,Site.Cell,FVector2D(Site.Point),Points,true)))
+        {
+            ++Sites;
+            SavePath(Site.EntryCell>>16,0,Site.Item,Site.Arrival);
+        }
         if(!Site.Circuit.IsEmpty())for(int32 Leg=0;Leg<=Site.Circuit.Num();++Leg)
         {
             const auto From=Site.Stop(Leg),To=Site.Stop(Leg+1);
@@ -1379,9 +1398,9 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
         {
             const auto* Next=CollectionSite(Item);
             if(!TestNotNull(TEXT("Acquisition stage mapped"),Next))return;
-            if(Previous)
-                TestTrue(*FString::Printf(TEXT("Collection route %u to %u"),Previous->Item,Item),
-                    ACEDungeonPath::Find(Dat,Previous->Cell,Previous->Point,Next->Cell,FVector2D(Next->Point),Points,true));
+            if(Previous&&TestTrue(*FString::Printf(TEXT("Collection route %u to %u"),Previous->Item,Item),
+                    ACEDungeonPath::Find(Dat,Previous->Cell,Previous->Point,Next->Cell,FVector2D(Next->Point),Points,true)))
+                SavePath(Previous->Cell>>16,Previous->Item,Item,Previous->Point);
             Previous=Next;
         }
     };
@@ -1395,7 +1414,24 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
     Chain({1265,1267,1266,1268,1264,38046});
     Chain({1267,38047});
     Chain({4793,4797});
-    Chain({1538,1537,7886});
+    Chain({1532,1538,1537,7886});
+    const FGateStep* Shaft=Algo::FindBy(LinkedControls(),1880809583u,&FGateStep::GateId);
+    if(TestNotNull(TEXT("Colier mine shaft lever"),Shaft))
+    {
+        TestEqual(TEXT("Linked lever"),Shaft->SwitchId,1880809578u);
+        TestTrue(TEXT("Return from the closed shaft to the switch"),
+            ACEDungeonPath::Find(Dat,28181353,{140,-90,0},Shaft->Cell,Shaft->Point,Points));
+    }
+    const int32 Colier=Catalog().IndexOfByPredicate([](const auto& Entry){return Entry.NPC==42125;});
+    if(!TestTrue(TEXT("Colier Warden"),Catalog().IsValidIndex(Colier)))return false;
+    FSequence Keys;
+    Keys.Plan(Colier,0,{},0x8a020212);
+    if(TestEqual(TEXT("Two exterior keys, both Curator drops and the chest key"),Keys.Steps.Num(),5))
+    {
+        TestEqual(TEXT("Mine door"),Keys.Steps[0].Output,DoorKey(7885));
+        TestEqual(TEXT("Cell door"),Keys.Steps[1].Output,DoorKey(1525));
+        TestEqual(TEXT("Deep door"),Keys.Steps[2].Output,DoorKey(1526));
+    }
     Chain({1248,1249,1250,42121});
     // Resume from a single key, even if the previous ones are gone.
     const int32 Glenden=Catalog().IndexOfByPredicate([](const auto& Quest){return Quest.NPC==42132;});
@@ -1425,6 +1461,8 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
     Chain({11738,11838,11833});
     Chain({11835,11833});
     Chain({11838,11813});
+    if(AuditPaths)TestTrue(TEXT("Export collection paths"),FFileHelper::SaveStringToFile(Paths,
+        *(FPaths::ProjectSavedDir()/TEXT("AutoQuestPaths.tsv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM));
     for(uint32 Block:{0x1f4u,0x112u,0x2a6u,0x2a7u,0x2a8u})for(uint32 Item:{9043u,9044u,9045u})
     {
         const auto& Site=*CollectionSite(Item);
@@ -1467,7 +1505,7 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
     CheckApproach(28096,0xb9610000,{48.5137,22.3314,5.905});
     CheckApproach(28073,0xb95f000a,{35.9705,38.66,7.32125});
     CheckApproach(31365,0x88bf0036,{160.286,131.702,90.005});
-    for(const uint32 Id:{1439u,1533u,22134u,22135u,22136u,6879u,6880u,2193u})
+    for(const uint32 Id:{1439u,1531u,1533u,22134u,22135u,22136u,6879u,6880u,2193u})
     {
         const auto& Object=*CollectionSite(Id);
         CheckApproach(Id,Object.Cell,Object.Point);

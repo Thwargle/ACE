@@ -27,6 +27,7 @@ struct FPortal
     int32 Minimum,Maximum;
     uint32 EntranceCell=0;
     FString Requires;
+    uint32 Landing=0;
 };
 
 struct FAtlas
@@ -38,11 +39,9 @@ struct FAtlas
 
     FAtlas()
     {
-        const auto Module=IPluginManager::Get().FindPlugin(TEXT("ACEClient"));
-        if(!Module)return;
-        const FString Root=Module->GetBaseDir()/TEXT("ClientMods/autoquest");
+        const FString Root=PackageRoot()/TEXT("data");
         TArray<FString> Lines;
-        FFileHelper::LoadFileToStringArray(Lines,*(Root/TEXT("portals.tsv")));
+        FFileHelper::LoadFileToStringArray(Lines,*(Root/TEXT("portals.txt")));
         for(const auto& Line:Lines)
         {
             TArray<FString> V;Line.ParseIntoArray(V,TEXT("\t"),false);
@@ -55,7 +54,7 @@ struct FAtlas
             if(V[1]==TEXT("Portal to Town Network"))TownExits.Add(Id,Exit);
         }
         Lines.Reset();
-        FFileHelper::LoadFileToStringArray(Lines,*(Root/TEXT("travel.tsv")));
+        FFileHelper::LoadFileToStringArray(Lines,*(Root/TEXT("travel.txt")));
         for(const auto& Line:Lines)
         {
             TArray<FString> V;Line.ParseIntoArray(V,TEXT("\t"),false);
@@ -69,7 +68,7 @@ struct FAtlas
             {
                 const auto At=Map(Start>>16,FCString::Atod(*V[7]),FCString::Atod(*V[8]));
                 Links.Add(FPortal{{At,V[2],TEXT("Portal"),Exit},Portal,FCString::Atoi(*V[4]),FCString::Atoi(*V[5]),
-                    Start,V[12]==TEXT("-")?FString():V[12].ToLower()});
+                    Start,V[12]==TEXT("-")?FString():V[12].ToLower(),End});
             }
             else if(V[0]==TEXT("summon")||V[0]==TEXT("direct"))
             {
@@ -84,8 +83,33 @@ struct FAtlas
 
 static const FAtlas& Atlas()
 {
-    static const FAtlas Data;
-    return Data;
+    static uint64 Loaded=0;
+    static TUniquePtr<FAtlas> Data;
+    if(!Data||Loaded!=PackageRevision())
+    {
+        Loaded=PackageRevision();
+        Data=MakeUnique<FAtlas>();
+    }
+    return *Data;
+}
+
+bool HubExit(FRun& Run,const FString& Access,FVector2D Goal,int32 Level)
+{
+    if(Access.IsEmpty()||!Run.Access.Contains(Access))return false;
+    const FPortal* BestExit=nullptr;
+    for(const auto& P:Atlas().Links)
+    {
+        if(P.Requires!=Access||Level<P.Minimum||(P.Maximum&&Level>P.Maximum)||
+            Run.Avoid.Contains(P.Place.Coordinates.ToString())||!P.Place.TravelExit)continue;
+        if(!BestExit||FVector2D::Distance(Goal,*P.Place.TravelExit)<FVector2D::Distance(Goal,*BestExit->Place.TravelExit))
+            BestExit=&P;
+    }
+    if(!BestExit)return false;
+    Run.Plan.Add(BestExit->Place);
+    Run.PortalCell=BestExit->EntranceCell;
+    Run.PortalWCID=BestExit->WCID;
+    Run.Travel.Destination=BestExit->Landing;
+    return true;
 }
 
 bool AvailableGem(UACEClientSubsystem* Client,const FACEWorldObject& Item,int32 Class)

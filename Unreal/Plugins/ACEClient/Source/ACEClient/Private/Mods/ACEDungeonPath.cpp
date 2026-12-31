@@ -1,4 +1,5 @@
 #include "Mods/ACEDungeonPath.h"
+#include "Mods/ACEAutoQuest.h"
 #include "ACEDatSubsystem.h"
 #include "Dat/ACELandblockMeshBuilder.h"
 #include "Mods/ACEPluginTerrain.h"
@@ -561,19 +562,11 @@ bool Find(UACEDatSubsystem* Dat,uint32 Start,FVector From,uint32 Goal,FVector2D 
             Reader.Props(Grid,Room,Id,Floors);
         }
         if(!Grid.Valid)return false;
-        // These three shortcuts require master keys or lockpicking.
-        // No quest key opens them. Route around their actual thresholds.
-        if(Block==0x644a0000)for(auto& Node:Grid.Nodes)
-        {
-            if(FMath::Abs(Node.P.Z+12.)>1.)continue;
-            for(FVector2D Lock:{FVector2D(120,-75.26),FVector2D(124.75,-80),FVector2D(160.01,-74.57)})
-                if(FVector2D::DistSquared(FVector2D(Node.P),Lock)<4.)Node.Blocked=true;
-        }
-        // Glenden Wood's two master-key shortcuts cannot be opened by
-        // any of the three prison keys. Use the connected ramps instead.
-        if(Block==0x01e30000)for(auto& Node:Grid.Nodes)
-            if(FVector::DistSquared(Node.P,{134.75,-20,0})<4.||
-               FVector::DistSquared(Node.P,{44.75,-110,-30})<4.)Node.Blocked=true;
+        // Exclude only thresholds marked by the installed quest package.
+        // A locked shortcut may connect otherwise walkable floor cells.
+        for(const FVector& Door:ACEAutoQuest::AvoidDoors(Block>>16))
+            for(auto& Node:Grid.Nodes)
+                if(FVector::DistSquared(Node.P,Door)<4.)Node.Blocked=true;
         Grid.Link(Rooms,AllowDescent);
         if(AllowDescent)Grid.LinkLandings(Rooms);
         Grid.LinkJumps(Block>>16);

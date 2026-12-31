@@ -1,4 +1,5 @@
 #include "Mods/ACEPluginCatalog.h"
+#include "Mods/ACEAutoQuest.h"
 #include "Mods/ACEPluginFiles.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "ACEUpdateSubsystem.h"
@@ -268,6 +269,7 @@ bool Install(UACEPluginSubsystem& Host,const FEntry& E,const TArray<uint8>& Pack
         if(!FS.MakeDirectory(*FPaths::GetPath(Path),true)||!FFileHelper::SaveArrayToFile(Pair.Value,*Path))return false;
     }
     if(IsOfficial(E)&&!FFileHelper::SaveStringToFile(E.Tag,*(Stage/TEXT("official.txt"))))return false;
+    if(E.Id==TEXT("autoquest")&&!ACEAutoQuest::ValidatePackage(Stage,Error))return false;
     if(!ACEPluginFiles::SaveUtf8(Dir/TEXT("active.txt"), Revision+TEXT(" ")+E.Digest, /*bWriteThrough=*/true))return false;
     Published=true; Host.Discover();
     // A stale grant from a former manual installation must not enable a new publisher.

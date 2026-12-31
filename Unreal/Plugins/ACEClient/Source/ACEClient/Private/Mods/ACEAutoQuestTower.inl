@@ -3,66 +3,7 @@
 namespace Tower
 {
 static constexpr uint32 Block=0x644a;
-static const uint32 Drops[]={25960,25958,25959};
-
 bool Tassel(uint32 Item){return Item>=25958&&Item<=25960;}
-
-static void Plan(const FQuest& Q,TArray<FTask>& Steps,const TMap<uint32,int32>& Owned,uint32 Cell)
-{
-    auto Have=[&](uint32 Id){return Owned.FindRef(Id)>0;};
-    auto Talk=[&](int32 I)
-    {
-        const auto& V=Q.Contacts[I];
-        Steps.Add({V.Input?ETask::Exchange:ETask::Visit,V.Output,1,V.Input,V.NPC,INDEX_NONE,0,&V});
-    };
-    auto Collect=[&](uint32 Id){if(!Have(Id))Steps.Add({ETask::Collect,Id});};
-    auto Gate=[&](int32 I){Steps.Add({ETask::Gate,0,1,0,uint32(I)});};
-    auto Approach=[&](uint32 Id){Steps.Add({ETask::Approach,0,1,0,Id});};
-    const bool Bosses=!Have(25960)||!Have(25958)||!Have(25959);
-    const bool NeedTower=Bosses||!Have(25979)||!Have(25980);
-    const bool Inside=(Cell>>16)==Block;
-    const bool AtTower=(Cell>>16)==0x709d;
-    const bool Below=Inside&&uint16(Cell)<0x38d;
-    if(NeedTower)
-    {
-        if(!Below)
-        {
-            const bool NeedCrest=!Have(25972)&&!Have(25977);
-            if(NeedCrest)
-            {
-                if(!Inside)Talk(0);
-                Collect(25977);
-            }
-            if(!Inside||NeedCrest)
-            {
-                if(!AtTower||NeedCrest)Approach(Ridge);
-                if(!AtTower||NeedCrest||uint16(Cell)<0x100||uint16(Cell)>0x103)
-                {
-                    Approach(Stair);
-                    Approach(Shaft);
-                }
-                Approach(Entry);
-            }
-            if(!Have(25972))Talk(1);
-            for(int32 I=0;I<8;++I)Gate(I);
-        }
-        Collect(25980);
-        if(!Have(25979)||Bosses)
-        {
-            // The first pair opens the route down, the next pair opens
-            // the two side rooms one level below the switches.
-            if(!Below||uint16(Cell)>=0x1e2)for(int32 I=8;I<12;++I)Gate(I);
-            Collect(25979);
-        }
-        if(Bosses)
-        {
-            for(int32 I=12;I<Q.Gates.Num();++I)Gate(I);
-            for(uint32 Drop:Drops)Collect(Drop);
-        }
-    }
-    for(int32 I=2;I<Q.Contacts.Num();++I)Talk(I);
-    // The normal final Give path consumes the Foreman's Journal.
-}
 
 FCollectionSite CrestSearch(int32 Index)
 {

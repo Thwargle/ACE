@@ -3,7 +3,7 @@
   "id": "autoquest",
   "name": "Auto Quest",
   "short_name": "AQ",
-  "version": "0.1.0",
-  "description": "Preview for v189 and later. Check timers, travel to objectives and collect rewards. Install and enable the official UCM 0.7.6 or later.",
+  "version": "0.2.0",
+  "description": "Requires AC:Unreal v190 and official UCM 0.7.6 or later. Install quest plans, routes and fixes from Plugin Manager. Runs can consume items and portal gems.",
   "permissions": []
 }

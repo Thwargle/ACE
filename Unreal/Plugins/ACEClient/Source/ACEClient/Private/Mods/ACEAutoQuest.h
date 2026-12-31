@@ -37,6 +37,7 @@ namespace ACEAutoQuest
         uint32 Result; // Zero for XP-only rewards and Warden inspections.
         FString Label;
         uint32 Bonus=0; // Additional guaranteed item, e.g. a Special Token.
+        uint32 Alternative=0;
     };
     // Named intermediate conversations. A zero input means use the NPC.
     // A zero output is a dialogue-only prerequisite.
@@ -62,7 +63,7 @@ namespace ACEAutoQuest
         TArray<FVector2D> Patrol;
         TArray<FString> Accepted;
         FString Reward, Refused;
-        TConstArrayView<FGateStep> Gates={};
+        TArray<FGateStep> Gates={};
         TArray<FOffer> Offers={};
         uint32 HubCell=0;
         FString Prerequisite={};
@@ -77,6 +78,9 @@ namespace ACEAutoQuest
         bool GatherAll=false; // Collect the entire delivery before handing anything over.
         uint32 ContractId=0;
         FString Guide={},Label={}; // Wiki title and distinct picker label. Name remains the route identifier.
+        FString Access;
+        FContactStep Briefing{};
+        TArray<FGateStep> Controls;
         const FString& DisplayName() const { return Label.IsEmpty()?Name:Label; }
         bool Research() const { return NPC==37610; }
         bool PetShop() const { return Offers.Num()==1&&Offers[0].WCID==33930; }
@@ -91,6 +95,15 @@ namespace ACEAutoQuest
         }
     };
     const TArray<FQuest>& Catalog();
+    // Package revisions are immutable. Switch only after stopping the previous run.
+    bool LoadPackage(const FString& Directory,FString& Error);
+    const FString& PackageRoot();
+    bool ValidatePackage(const FString& Directory,FString& Error);
+    uint64 PackageRevision();
+    TConstArrayView<FGateStep> LinkedControls();
+    uint32 DoorKey(uint32 Door);
+    TConstArrayView<FVector> AvoidDoors(uint32 Block);
+    TConstArrayView<FGateStep> ExitControls();
     struct FChoice { int32 Index,Offer; };
     // Only used when the exact selected proof or old token is absent.
     FChoice AcquisitionChoice(int32 Index,int32 Offer);
@@ -160,6 +173,7 @@ namespace ACEAutoQuest
         int32 Cursor=0;
         int32 Selection=INDEX_NONE,Choice=0;
         FOffer Objective={};
+        FString Error;
         FCollectionSite Destination={};
         int32 SourceGuid=0,TargetGuid=0,Before=0;
         double Pending=0,NextUse=0;
@@ -341,6 +355,7 @@ namespace ACEAutoQuest
     TArray<FACEWaypointLandmark> Plan(FVector2D Here,FVector2D Goal,FRun& Run,int32 Level,
         TConstArrayView<FTravel> Choices={},TConstArrayView<FStone> Stones={});
     bool IsHub(uint32 Cell);
+    bool HubExit(FRun& Run,const FString& Access,FVector2D Goal,int32 Level);
     bool CanTravelTo(uint32 Cell);
     TArray<FTravel> Choices(UACEClientSubsystem* Client,const FRun& Run,const TMap<int32,FVector2D>& Links={});
     bool AvailableGem(UACEClientSubsystem* Client,const FACEWorldObject& Item,int32 Class);

@@ -1,6 +1,8 @@
 # Auto Quest
 
-Auto Quest is available as a preview starting with v189. On the login screen, open **Plugin Manager** and install **Auto Quest** and the official **UCM**. If UCM is already installed, update it to 0.7.6 or later. Enable both under **Installed**. Click the parchment and quill icon with the teal checkmark on the plugin bar to open Auto Quest. Enabling Auto Quest does not start UCM.
+Auto Quest 0.2.0 requires **client v190 or later**. Update the client first. On the login screen, open **Plugin Manager** and install or update **Auto Quest** and the official **UCM** (0.7.6 or later). Enable both under **Installed**. Click the parchment and quill icon with the teal checkmark on the plugin bar to open Auto Quest. Enabling Auto Quest does not start UCM.
+
+Quest definitions, conversation and item requirements, lever sequences, key mappings, travel links and the Lua step planner now ship in the Auto Quest package. Use **Plugin Manager** for updates to these. The client provides the picker, world and inventory observations, pathfinding, action checks and UCM integration. A change to those client services still requires a client update.
 
 Equip your character, bring supplies and stop other automation. Start outdoors, in the Town Network or in the Facility Hub. Search by quest, NPC, monster, item, reward, item class ID or mapped collection site. Choose the quest and, when prompted, search for and select a specific turn-in before pressing **Complete**. Both choices stay locked until the run stops. Use **Stop** in Auto Quest or UCM to cancel. Closing the panel leaves the quest running.
 
@@ -180,6 +182,8 @@ Select the Warden by quest name. Where several proofs are accepted, choose one b
 
 Auto Quest checks your packs before travelling. If you have the selected proof, it goes straight to the Warden. Otherwise it plans the collection and any intermediate exchanges first. For example, Eastham needs the mace head and shaft from different dungeons. Auto Quest combines them, takes the weapon to Olivier Rognath and brings the Mace of the Explorer to the Warden.
 
+For Colier, Auto Quest hunts the Banderling Raider Guardian for the Small Rusted Key and the Heavy Drudge Prowler for the Cell Key before entering the mine. It uses the Cell Key to reach the Undead Curator and the lever to open the shaft. Leave space for both of the Curator’s keys.
+
 Enable portal gems and carry a usable Facility Hub Portal Gem for dungeon returns. Bring pyreals for Trothyr's Rest Key. Hunter's Leap and Trothyr's Rest have jumps that require enough Jump skill, run speed and spare carrying capacity. The runner checks the landing before it continues.
 
 All 22 Wardens have an acquisition route. Of the 39 accepted proofs, 34 can be obtained at the required level. In [Blackmire Lore](https://www.dragonmoonac.com/index.php/Blackmire_Lore), Aun Laokhe gives five of the variants only through level 35. The [Warden](https://leaftide.wiki/Facility_Hub_Quests) requires level 45. Auto Quest shows your original item if you already have it. Otherwise it collects the journal and obtains the higher tier of the Wristlet, Pendant, Boon or Wondrous Orb. For the Band it obtains the Bangle because the Warden does not accept the higher Band. This awards the same Warden credit. Server timers, other players and random drops can affect a run.
@@ -256,7 +260,19 @@ Quest progress comes from NPC replies, server kill messages and inventory change
 
 ## Maintaining the catalog
 
-The built-in definitions in `Private/Mods/ACEAutoQuest.cpp`, `ACEAutoQuestCatalog.inl`, `ACEAutoQuestTrophies.inl`, `ACEAutoQuestExchanges.inl` `ACEAutoQuestPickups.inl`, `ACEAutoQuestChains.inl` and `ACEAutoQuestGuides.inl` use ACE quest flags, NPC and monster class IDs, emote text, fixed landblock instances and encounter areas. Changing a quest on a custom shard can require different definitions. Regenerate `ClientMods/autoquest/portals.tsv` and `travel.tsv` from the ACE world database with `Unreal/Tools/AutoQuestPortals.sql` and `Unreal/Tools/AutoQuestTravel.sql` respectively in tab-separated batch mode without column headings. Players do not need database access.
+The official package under `ClientMods/autoquest` contains the following files.
+
+- `main.lua` plans the selected job using inventory counts keyed by item class, current cell, quest credit, contact inputs and outputs, and control indices. Its ordered steps run in the sandbox. The host rechecks live ownership, target identity, travel and server replies before advancing.
+- `data/catalog.json` (schema 1) contains quests, proof alternatives, conversation fragments, patrols, sites, pickup timers, lock and switch mappings. Keep quest order stable for players' saved selections. Coordinates in X and Y are map coordinates for meetings and local positions for mechanisms. Cell IDs are unsigned.
+- `data/portals.txt` and `data/travel.txt` are tab-separated, without headers. Regenerate them from the ACE world database with `Unreal/Tools/AutoQuestPortals.sql` and `Unreal/Tools/AutoQuestTravel.sql`. Players do not need database access.
+
+For a quest update, change these package files and increment the version in `plugin.json`. Test the actual package with `ACE.Plugins.Catalog` and `-AutoQuestFixtureDir` as well as `ACE.Plugins.AutoQuest` and `ACE.Plugins.RouteAndTellRequests`. The official package workflow publishes changes under `ClientMods` independently of client builds.
+
+### Checking dungeon doors
+
+Run the editor tests with `-AutoQuestAudit` and the retail DAT files. Export `Unreal/Tools/AutoQuestDoors.sql` from the matching ACE world with `mysql --batch --skip-column-names` to `doors.tsv`. Then run `python Unreal/Tools/AutoQuestDoors.py doors.tsv Unreal/Saved/AutoQuestPaths.tsv`. This compares the recorded 3D paths with locked and non-usable doors. It cannot establish that a player has an item, can make a jump or will receive a particular drop.
+
+Use `Doors` for a door class and its key item class, `LinkedDoors` for an instance and its switch, and `AvoidDoors` for an impassable shortcut. Each exclusion uses the unsigned landblock number and an X, Y, Z position in local metres. Rerun the tests after changes to verify the detour still reaches its destination.
 
 ### Rebuilding the coverage report
 
