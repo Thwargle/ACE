@@ -83,6 +83,18 @@ bool FACEPluginWindowTest::RunTest(const FString&)
         LP->ViewportClient=nullptr;Context.GameViewport=nullptr;
         GI->Shutdown();World->DestroyWorld(false);IFileManager::Get().DeleteDirectory(*Root,false,true);
     };
+#if PLATFORM_WINDOWS
+    TestFalse(TEXT("RynthLink is opt-in"),Host->RynthLink.IsValid());
+    Host->EnableRynthLink(true);
+    TestTrue(TEXT("Enabling RynthLink records the setting and connects the session hook"),
+        Host->Settings->GetBoolField(TEXT("rynth.enabled")) && Session.OnServerGameMessage.IsBound());
+    Host->DispatchRynthCommand(TEXT("@rynthlink plugins RynthVision,RynthSort"));
+    Host->DispatchRynthCommand(TEXT("@rui"));
+    TestFalse(TEXT("Rynth panel visibility persists"),Host->Settings->GetBoolField(TEXT("rynth.panels")));
+    Host->DispatchRynthCommand(TEXT("@rynthlink off"));
+    TestTrue(TEXT("Disabling RynthLink releases session hooks"),
+        !Host->Settings->GetBoolField(TEXT("rynth.enabled")) && !Host->RynthLink && !Session.OnServerGameMessage.IsBound());
+#endif
     Session.State=EACESessionState::InWorld;
     TestTrue(TEXT("Fixture uses the real desktop launch path"),GI->GetFirstLocalPlayerController()==PC&&GI->GetGameViewportClient()==Viewport&&!PC->IsMobileActive()&&!PC->IsVRActive());
 

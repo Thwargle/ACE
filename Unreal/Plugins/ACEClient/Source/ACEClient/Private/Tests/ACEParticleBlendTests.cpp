@@ -91,6 +91,9 @@ bool FACEParticleBlendTest::RunTest(const FString&)
     // A first material assignment can defer proxy creation until the PSO is
     // ready. Reading a black frame here corrupts every later blend comparison.
     auto Ready=[&](UPrimitiveComponent* Component) {
+        // An existing proxy can still draw the fallback material. Request the
+        // assigned material's shaders before draining already queued work.
+        if(auto* Material=Component->GetMaterial(0)) Material->EnsureIsComplete();
         if(GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
         const double Deadline=FPlatformTime::Seconds()+30.;
         do
@@ -153,7 +156,10 @@ bool FACEParticleBlendTest::RunTest(const FString&)
         Mid->SetScalarParameterValue(TEXT("OpacityMul"),.5f); Mid->SetScalarParameterValue(TEXT("FogAmount"),0.f); Card->SetMaterial(0,Mid);
         if(!Ready(Card)) return false;
         const auto Pixels=Read();
-        TestTrue(TEXT("World surface opacity attenuates white once"),FMath::Abs(Pixels[128*256+128].R.GetFloat()-.5f)<.02f);
+        if(!TestEqual(TEXT("World surface capture is complete"),Pixels.Num(),256*256)) return false;
+        const float Actual=Pixels[128*256+128].R.GetFloat();
+        TestTrue(FString::Printf(TEXT("%s surface opacity attenuates white once (red %.4f, expected 0.5)"),
+            Additive ? TEXT("Additive") : TEXT("Translucent"), Actual), FMath::Abs(Actual-.5f)<.02f);
     }
 
     // Exercise the displayed output as well as the pre-tonemap buffer. White
@@ -195,8 +201,11 @@ bool FACEParticleBlendTest::RunTest(const FString&)
     BackMaterial->SetScalarParameterValue(TEXT("FogAmount"),0.f); Backdrop->SetMaterial(0,BackMaterial);
     Capture->ClearShowOnlyComponents(); Capture->ShowOnlyComponent(Backdrop);
     if(!Ready(Backdrop)) return false;
-    const FLinearColor Background(Read()[128*256+128]);
-    if(!TestTrue(TEXT("Opaque blue backdrop is visible before measuring blends"), Background.B > .05f && Background.B > Background.R)) return false;
+    const auto BackgroundPixels=Read();
+    if(!TestEqual(TEXT("Backdrop capture is complete"),BackgroundPixels.Num(),256*256)) return false;
+    const FLinearColor Background(BackgroundPixels[128*256+128]);
+    if(!TestTrue(FString::Printf(TEXT("Opaque blue backdrop is visible before measuring blends (%s)"),
+        *Background.ToString()), Background.B > .05f && Background.B > Background.R)) return false;
     for(bool Batched:{false,true}) for(FColor Color:{FColor::White,FColor(128,32,224),FColor(16,128,255)})
     {
         auto* Mid=UMaterialInstanceDynamic::Create(Batched?Dat->EnsureAceBatchedParticleMaterialBase(true):Dat->EnsureAceParticleAdditiveMaterialBase(),Owner);

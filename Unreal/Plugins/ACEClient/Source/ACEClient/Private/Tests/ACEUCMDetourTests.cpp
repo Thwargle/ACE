@@ -195,7 +195,12 @@ bool FACEUCMBlockedRouteTest::RunTest(const FString&)
     FACEPluginVM Doors;Doors.Load(Script,Error);S->SetNumberField(TEXT("movement_blocked_serial"),0);
     auto Door=Json(TEXT(R"({"id":77,"object_class":26,"door_open":false,"distance":1,"cell":30998795,"x":31,"y":-34,"z":0})"));
     S->SetArrayField(TEXT("route_objects"),{MakeShared<FJsonValueObject>(Door)});
-    TestEqual(TEXT("Opens a closed route door"),Action(Doors),FString(TEXT("use_world")));
+    Door->SetNumberField(TEXT("z"),3);
+    TestEqual(TEXT("Ignores a door on the floor above"),Action(Doors),FString(TEXT("move")));
+    Door->SetNumberField(TEXT("z"),0);
+    auto Opening=Step(Doors);
+    TestEqual(TEXT("Opens a closed route door"),Opening->GetStringField(TEXT("action")),FString(TEXT("use_world")));
+    TestTrue(TEXT("Never toggle an already open door on deferred use"),Opening->GetBoolField(TEXT("open_only")));
     TestEqual(TEXT("Pending door use holds instead of running into the door"),Action(Doors),FString());
     Door->SetBoolField(TEXT("door_open"),true);S->SetNumberField(TEXT("time"),106);
     TestEqual(TEXT("Does not close an already open door"),Action(Doors),FString(TEXT("move")));

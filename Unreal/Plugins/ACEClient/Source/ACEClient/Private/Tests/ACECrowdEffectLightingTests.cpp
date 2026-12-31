@@ -29,6 +29,9 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
+#if WITH_EDITOR
+#include "StaticMeshCompiler.h"
+#endif
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -975,6 +978,13 @@ bool FACECrowdLightSurfaceTest::RunTest(const FString&)
     auto* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
     auto* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
     if (!TestTrue(TEXT("Neutral receiver assets load"), Plane && Material)) return false;
+#if WITH_EDITOR
+    // After a GC the editor can reload the plane asynchronously. Pumping PSO
+    // tasks below cannot finish a mesh build that needs an editor tick.
+    UStaticMesh* ReceiverMeshes[] = {Plane};
+    FStaticMeshCompilingManager::Get().FinishCompilation(ReceiverMeshes);
+    Material->EnsureIsComplete();
+#endif
     auto* ReceiverActor = F.World->SpawnActor<AActor>();
     auto* Receiver = NewObject<UStaticMeshComponent>(ReceiverActor);
     ReceiverActor->AddInstanceComponent(Receiver); ReceiverActor->SetRootComponent(Receiver);

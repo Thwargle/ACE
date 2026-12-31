@@ -1282,6 +1282,13 @@ bool UACEUIGameplayBinder::TryDispatchChatCommand(const FString& Message, UEdita
 	Cmd=ACEClientChatCommands::CanonicalName(Cmd);
     if (auto* Host = Client->GetGameInstance() ? Client->GetGameInstance()->GetSubsystem<UACEPluginSubsystem>() : nullptr)
     {
+#if PLATFORM_WINDOWS
+        if (Host->DispatchRynthCommand(Message))
+        {
+            if (!Host->Notice.IsEmpty()) AppendLocalChatLine(Host->Notice, ACEChatMessageType::System);
+            return true;
+        }
+#endif
         if (Host->DispatchLegacyCommand(Cmd, Args))
         {
             if (!Host->Notice.IsEmpty()) AppendLocalChatLine(Host->Notice, ACEChatMessageType::System);

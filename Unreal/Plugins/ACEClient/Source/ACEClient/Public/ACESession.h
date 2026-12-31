@@ -292,6 +292,13 @@ public:
 	void ReportMoveToFailure(uint32 Error);
 	FACEOnFellowshipChanged OnFellowshipChanged;
 	FACEOnWorldMessage OnWorldMessage;
+#if PLATFORM_WINDOWS
+	// Ordered incoming game messages, including character selection and entry.
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnServerGameMessage, const TArray<uint8>&);
+	FOnServerGameMessage OnServerGameMessage;
+	friend class FACERynthLink;
+	friend class FACERynthLinkTest;
+#endif
 	bool FellowshipUpdatesRequested() const { return bFellowshipUpdatesRequested; }
 	const TMap<uint32,FACEPosition>& GetPlayerPositionQualities() const { return PlayerPositionQualities; }
 	FACEOnPlayerDeath OnPlayerDeath;
@@ -361,6 +368,13 @@ public:
 	const FACEPosition& GetPlayerPosition() const { return PlayerPosition; }
 	/** Server position qualities, including retail LastOutsideDeath (14). */
 	const FACEPosition* GetPlayerPositionQuality(uint32 Key) const { return PlayerPositionQualities.Find(Key); }
+	// A recall can reveal a destination that was omitted from PlayerDescription.
+	// Keep observations separate from server qualities exposed to plugins.
+	const FACEPosition* GetRecallDestination(uint32 Key) const
+	{
+		if (const auto* Known = GetPlayerPositionQuality(Key)) return Known;
+		return RecallDestinations.Find(Key);
+	}
 	uint16 GetTeleportSeq() const { return TeleportSeq; }
 	uint16 GetForcePositionSeq() const { return ForcePositionSeq; }
 	const FString& GetAccountName() const { return AccountName; }
@@ -1331,6 +1345,10 @@ private:
 	double PortalStormExpiresAt = 0.0;
 	FACEPosition PlayerPosition;
 	TMap<uint32, FACEPosition> PlayerPositionQualities;
+	TMap<uint32, FACEPosition> RecallDestinations;
+	uint32 PendingRecallKey = 0;
+	double RecallDeadline = 0;
+	bool bRecallEnteringPortal = false;
 	FACEPlayerVitals PlayerVitals;
 	bool bHasPlayerDescription = false;
 	FACESelectedObject SelectedObject;

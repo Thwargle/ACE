@@ -9,6 +9,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
+#include "Types/PaintArgs.h"
 #include "Fonts/FontMeasure.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Widgets/SLeafWidget.h"
@@ -68,13 +69,15 @@ namespace
         void Move(FVector2D InPosition,FVector2D InSize)
         {Position=InPosition;Size=InSize;Invalidate(EInvalidateWidgetReason::Paint);}
         virtual FVector2D ComputeDesiredSize(float) const override {return FVector2D::ZeroVector;}
-        virtual int32 OnPaint(const FPaintArgs&,const FGeometry& G,const FSlateRect&,FSlateWindowElementList& Out,
+        virtual int32 OnPaint(const FPaintArgs& Args,const FGeometry& G,const FSlateRect&,FSlateWindowElementList& Out,
             int32 Layer,const FWidgetStyle&,bool) const override
         {
             const auto Widget=Source.Pin();
             if(!Widget||!Widget->HasMouseCapture()||!Host.IsValid()||!Host->IsPluginWindowOpen(TEXT("actiondeck")))return Layer;
-            const auto TopLeft=G.AbsoluteToLocal(Position-Size*.5);
-            const auto BottomRight=G.AbsoluteToLocal(Position+Size*.5);
+            // Pointer events are in desktop pixels, while G paints relative to the window.
+            const FVector2D Center=Position-FVector2D(Args.GetWindowToDesktopTransform());
+            const auto TopLeft=G.AbsoluteToLocal(Center-Size*.5);
+            const auto BottomRight=G.AbsoluteToLocal(Center+Size*.5);
             PaintIcon(Slot,*Theme,G.MakeChild(BottomRight-TopLeft,FSlateLayoutTransform(TopLeft)),Out,Layer,true);
             return Layer+1;
         }

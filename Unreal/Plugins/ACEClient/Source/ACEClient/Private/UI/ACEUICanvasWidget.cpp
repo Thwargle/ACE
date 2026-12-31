@@ -44,9 +44,9 @@ public:
         // UWidget::IsVisible() returns false for such unparented brush owners.
         const auto Visibility=Icon->GetVisibility();
         if(Visibility==ESlateVisibility::Hidden||Visibility==ESlateVisibility::Collapsed)return Layer;
-        // Convert through desktop coordinates so UI/viewport DPI and window
-        // offsets cannot separate the ghost from the actual drop position.
-        const auto& From=Source->GetCachedGeometry();
+        // Both widgets paint in window space. Tick geometry includes the desktop
+        // offset, which would move the icon by the window origin a second time.
+        const auto& From=Source->GetPaintSpaceGeometry();
         const FVector2D TopLeft=Geometry.AbsoluteToLocal(From.LocalToAbsolute(Position-FVector2D(16,16)));
         const FVector2D BottomRight=Geometry.AbsoluteToLocal(From.LocalToAbsolute(Position+FVector2D(16,16)));
         const auto Paint=Geometry.MakeChild(BottomRight-TopLeft,FSlateLayoutTransform(TopLeft)).ToPaintGeometry();

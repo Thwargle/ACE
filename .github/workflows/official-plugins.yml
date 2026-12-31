@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Thwargle/ACUnrealPlugins
-          ref: 8799e771255e3b5a237449d168b29849720a8e17
+          ref: 21077649128cc5e4a47a26cc1380248acc61756f
           path: catalog-tools
           persist-credentials: false
       - name: Publish verified packages for this plugin revision

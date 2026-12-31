@@ -1,0 +1,1383 @@
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "Mods/ACEAutoQuest.h"
+#include "Mods/ACEDungeonPath.h"
+#include "ACEDatSubsystem.h"
+#include "Engine/GameInstance.h"
+#include "Misc/CommandLine.h"
+#include "Mods/ACEPluginVM.h"
+#include "Mods/ACEWaypoint.h"
+#include "ACEOpcodes.h"
+#include "Interfaces/IPluginManager.h"
+#include "Misc/FileHelper.h"
+#include "Serialization/JsonSerializer.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestSequenceTest,"ACE.Plugins.AutoQuest.Sequences",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestSequenceTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    const auto& All=Catalog();
+    const int Armor=All.IndexOfByPredicate([](const FQuest& Q){return Q.FullSet;});
+    if(!TestTrue(TEXT("Six armor variants"),Armor>=0&&All[Armor].Offers.Num()==6))return false;
+    FSequence Seq;
+    for(int I=0;I<6;++I)
+    {
+        Seq.Plan(Armor,I,{},0xbc000001);
+        const auto& Tasks=Seq.Steps;
+        const int Stones=I<3?3:6;
+        if(!TestEqual(TEXT("All armor stages"),Tasks.Num(),20+Stones))return false;
+        TestTrue(TEXT("Get access, then gather enough stones"),
+            Tasks[0].Output==9026&&Tasks[1].Output==9098&&Tasks[2].Output==9059&&
+            Tasks[3].Output==9042&&Tasks[4].Output==uint32(9076+I%3)&&Tasks[4].Count==Stones);
+        for(int J=0;J<3;++J)
+        {
+            const uint32 Piece=(J+1)%3;
+            const int K=5+4*J;
+            TestTrue(TEXT("One slip and one confirmed exit per wing"),
+                Tasks[K].Output==9063&&Tasks[K+1].Kind==ETask::EnterTrial&&
+                Tasks[K+2].Output==9043+Piece&&Tasks[K+3].Kind==ETask::ExitTrial);
+            TestTrue(TEXT("All crystals before first trade"),
+                Tasks[17+J].Source==9043+Piece&&Tasks[17+J].Output==9094+Piece&&All.IsValidIndex(Tasks[17+J].Quest));
+            TestEqual(TEXT("Correct finished piece"),Tasks[Tasks.Num()-3+J].Output,All[Armor].Offers[I].WCID+3*Piece);
+        }
+    }
+    Seq.Plan(Armor,3,{{9032,1},{9085,1},{9096,1},{9076,3}},0xbc110014);
+    TestTrue(TEXT("Resume after assembly without touching a completed Exarch coat"),
+        Seq.Steps.Num()==3&&Seq.Steps[0].Target==9096&&Seq.Steps[1].Target==9085&&Seq.Steps[2].Target==9088);
+    Seq.Plan(Armor,0,{{9044,1},{9045,1},{9063,1},{9076,3}},0xbc110014);
+    TestTrue(TEXT("Two crystals and a slip leave just the east trial before all three trades"),
+        Seq.Steps.Num()==9&&Seq.Steps[0].Kind==ETask::EnterTrial&&Seq.Steps[1].Output==9043&&
+        Seq.Steps[2].Kind==ETask::ExitTrial&&Seq.Steps[3].Kind==ETask::Exchange);
+    const int Recruiter=All.IndexOfByPredicate([](const FQuest& Q){return Q.NPC==11810&&Q.Name.StartsWith(TEXT("Tumerok Banner"));});
+    if(!TestTrue(TEXT("Banner recruiter"),Recruiter>=0))return false;
+    int Recipes=0;
+    for(int Choice=0;Choice<All[Recruiter].Offers.Num();++Choice)
+    {
+        const auto& O=All[Recruiter].Offers[Choice];
+        if(O.WCID<11737||O.WCID>11790)continue;
+        TestEqual(TEXT("Matching exchange name"),ComponentName(O.WCID),O.Item);
+        Seq.Plan(Recruiter,Choice,{},0);
+        if(CollectionSite(O.WCID))continue;
+        if(!TestTrue(*O.Item,Seq.Steps.Num()==3||Seq.Steps.Num()==5))return false;
+        const auto& First=Seq.Steps[0];
+        const auto* Camp=CollectionSite(First.Output);
+        if(!TestNotNull(TEXT("Clan camp"),Camp))return false;
+        bool Combining=false;
+        TSet<uint32> Stock;
+        for(const auto& Step:Seq.Steps)
+        {
+            TestFalse(*O.Item,ComponentName(Step.Output).IsEmpty());
+            if(Step.Kind==ETask::Collect)
+            {
+                const auto* Site=CollectionSite(Step.Output,Step.Camp);
+                TestTrue(*O.Item,!Combining&&Site&&Site->Portal==Camp->Portal);
+            }
+            else
+            {
+                Combining=true;
+                TestTrue(*O.Item,Step.Kind==ETask::Combine&&Stock.Remove(Step.Source)&&Stock.Remove(Step.Target));
+            }
+            Stock.Add(Step.Output);
+        }
+        TestTrue(*O.Item,Stock.Num()==1&&Stock.Contains(O.WCID));
+        if(Seq.Steps.Num()==5)
+        {
+            const auto Hafted=Seq.Steps[3].Output;
+            const auto Ornament=Seq.Steps[2].Output;
+            Seq.Plan(Recruiter,Choice,{{Hafted,1}},0);
+            TestTrue(TEXT("Resume with the assembled base"),Seq.Steps.Num()==2&&
+                Seq.Steps[0].Output==Ornament&&Seq.Steps[1].Output==O.WCID);
+        }
+        Seq.Plan(Recruiter,Choice,{{O.WCID,1}},0);
+        TestTrue(TEXT("Finished design skips all crafting"),Seq.Steps.IsEmpty());
+        ++Recipes;
+    }
+    TestEqual(TEXT("All hafted and reinforced recipes"),Recipes,48);
+    const auto* Insignia=CollectionSite(3695);
+    TestTrue(TEXT("Insignia comes from a standard bearer"),Insignia&&Insignia->Creature==11876&&Insignia->Portal==23893);
+    // ACE's level branches share names but return different item classes.
+    for(const auto& Pair:TMap<uint32,uint32>{{26660,27108},{26662,27112},{26664,27106},
+        {26666,27110},{27118,27114},{27121,27116}})
+    {
+        for(const int32 Level:{35,36})
+        {
+            int32 Matches=0;
+            for(const auto& Q:All)
+            {
+                if(Q.NPC!=27117||Q.Offers.Num()!=1||Q.Offers[0].WCID!=Pair.Key||
+                    Level<Q.MinLevel||(Q.MaxLevel&&Level>Q.MaxLevel))continue;
+                ++Matches;
+                TestEqual(*Q.Name,Q.Offers[0].Result,Pair.Value-(Level==35?1u:0u));
+            }
+            TestEqual(TEXT("Exactly one translator reward per level"),Matches,1);
+        }
+    }
+    const auto* Bone=CollectionSite(33988);
+    const FCollectionSite* Next=nullptr;
+    if(!TestNotNull(TEXT("Fossilized bone"),Bone))return false;
+    for(auto Cell:{0xd10e92u,0xd109c7u,0xd102b7u})
+    {
+        const auto* Leg=CollectionLeg(Bone,Cell,Next);
+        if(!TestTrue(TEXT("Resolve same-block cave levels"),Leg&&Leg->EntryCell==Cell&&
+            (Cell==Bone->EntryCell?!Next:Next&&Next->Portal==Leg->Item)))return false;
+    }
+    int Count=0,Collectable=0,InPackOnly=0;
+    for(const auto& Q:All)if(Q.HubCell)
+    {
+        ++Count;bool CanGather=false;
+        for(int I=0;I<Q.Offers.Num();++I)
+        {
+            const int Stage=Q.Preparation(I);
+            const auto& Entry=Stage==INDEX_NONE?Q:All[Stage];
+            const auto Id=Entry.Offers[Stage==INDEX_NONE?I:0].WCID;
+            const bool Available=CollectionSite(Id)||Entry.TrophyHunt()||Id==8366;
+            CanGather|=Available;
+            if(Available)++Collectable;
+            else
+            {
+                // The translator only awards these variants below the
+                // Warden's level. Existing copies are still valid proof.
+                TestTrue(*Q.Name,Q.NPC==42126&&(Id==27107||Id==27109||Id==27111||Id==27113||Id==27115));
+                ++InPackOnly;
+            }
+        }
+        TestTrue(*Q.Name,CanGather);
+    }
+    TestEqual(TEXT("Warden acquisition plans"),Count,22);
+    TestEqual(TEXT("Proofs available from scratch"),Collectable,34);
+    TestEqual(TEXT("Lower-level Blackmire proofs"),InPackOnly,5);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestTimerTest,"ACE.Plugins.AutoQuest.TimersAndDialogue",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestTimerTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    FACEAutoQuestState State;
+    State.Requested=100;
+    const FString Row=TEXT("desertcactuskilltask - 2 solves (1400000000)\"Desert Cactus\" -1 1200");
+    State.Observe(Row,TEXT("Player"),ACEChatMessageType::Tell,101);
+    TestTrue(TEXT("Player messages cannot supply timers"),State.Stamps.IsEmpty());
+    State.Observe(Row,TEXT(""),ACEChatMessageType::Broadcast,102);
+    TestTrue(TEXT("Allow all quest rows to arrive"),State.Checking(102.5));
+    TestFalse(TEXT("No end marker required"),State.Checking(104));
+    const int32 Desert=Catalog().IndexOfByPredicate([](const FQuest& Q){return Q.Matches(52290);});
+    const int32 Aun=Catalog().IndexOfByPredicate([](const FQuest& Q){return Q.NeedsFigurine();});
+    TestFalse(TEXT("Server-scaled timer honored"),State.Blocked(Desert,180,1400001199).IsEmpty());
+    TestTrue(TEXT("Timer expires at boundary"),State.Blocked(Desert,180,1400001200).IsEmpty());
+    TestFalse(TEXT("Level gate checked separately"),State.Blocked(Desert,179,1400001200).IsEmpty());
+    State.Observe(TEXT("championkillquest1 - 1 solves (1400000001)\"\" -1 72000"),TEXT(""),0,103);
+    TestTrue(TEXT("Aun kill credit is not a completed quest"),State.Blocked(Aun,275,1400000020).IsEmpty());
+    State.Observe(TEXT("arantahkill1 - 1 solves (1400000001)\"\" 1 0"),TEXT(""),0,104);
+    TestFalse(TEXT("One-time quest cannot be repeated"),State.Blocked(Aun,275,1900000000).IsEmpty());
+    State={};State.Requested=10;
+    State.Observe(TEXT("The command \"myquests\" is not currently enabled on this server."),TEXT(""),0,11);
+    TestTrue(TEXT("Disabled queries distinguished from an empty log"),State.Unsupported&&!State.Received&&!State.Checking(11));
+    for(int32 I=0;I<Catalog().Num();++I)
+    {
+        const auto& Q=Catalog()[I];State={};State.Running=true;State.Run.Index=I;
+        if(!Q.Gates.IsEmpty())continue;
+        State.Run.Sent=120;
+        if(Q.Research())
+        {
+            State.Run.Phase=EPhase::Hunt;
+            State.Run.Sequence.Plan(I,0,{{37616,1}},0,3);
+            State.Run.Speaker=10;State.Run.Sequence.Pending=1;
+            State.Observe(TEXT("Excellent! This is just what I was looking for."),Q.Contact,ACEChatMessageType::Tell,121);
+            TestFalse(TEXT("Wait for the returned manifesto"),State.Run.Sequence.Confirmed);
+            State.Observe(Q.Reward,Q.Contact,ACEChatMessageType::Tell,122);
+            TestTrue(TEXT("Only a copied book earns credit"),State.Run.Sequence.Confirmed&&!State.Run.Reward);
+            continue;
+        }
+        if(Q.NeedsFigurine())
+        {
+            State.Run.Phase=EPhase::Confirm;
+            State.Observe(TEXT("You have gained a skill point!"),TEXT(""),0,121);
+            TestFalse(TEXT("No credit without turn-in dialogue"),State.Run.Reward);
+            State.Observe(Q.Reward,Q.Contact,ACEChatMessageType::Tell,122);
+            TestFalse(TEXT("First dialogue is not a skill reward"),State.Run.Reward);
+            State.Observe(TEXT("You have gained a skill point!"),TEXT(""),0,136);
+        }
+        else if(Q.NPC==38045&&!Q.SourceNPC)
+        {
+            State.Run.Phase=EPhase::Confirm;
+            State.Observe(TEXT("Very well, if you do not wish to keep"),Q.Contact,ACEChatMessageType::Tell,122);
+            TestFalse(TEXT("Repair waits for replacement item"),State.Run.Reward);
+            State.Finish(TEXT("Stopped"));
+            continue;
+        }
+        else if(!Q.Offers.IsEmpty())
+        {
+            State.Run.Phase=EPhase::Return;
+            State.Observe(Q.Reward,Q.Contact,ACEChatMessageType::Tell,121);
+            TestFalse(TEXT("No reward before giving"),State.Run.Reward);
+            State.Run.Phase=EPhase::Confirm;
+            State.Observe(Q.Reward,Q.Contact,ACEChatMessageType::Tell,122);
+        }
+        else
+        {
+            State.Observe(Q.Accepted[0],TEXT("Wrong contact"),ACEChatMessageType::Tell,121);
+            TestTrue(TEXT("Ignore other NPCs"),State.Run.Phase==EPhase::Meet);
+            State.Observe(Q.Accepted[0],Q.Contact,ACEChatMessageType::Tell,122);
+            TestTrue(*Q.Name,State.Run.Phase==EPhase::Hunt);
+            State.Observe(TEXT("You have killed 25 Gromnies! Your task is complete!"),TEXT(""),0,123);
+            TestTrue(TEXT("Ignore simultaneous unrelated tasks"),State.Run.Phase==EPhase::Hunt);
+            const FString Plural=I==Desert?FString(TEXT("Desert Cacti")):Q.Targets[0].Plural();
+            if(Q.Required>1)
+            {
+                State.Observe(FString::Printf(TEXT("You have killed 1 %s! You must kill %d to complete your task."),*Plural,Q.Required),TEXT(""),0,124);
+                TestEqual(TEXT("First confirmed kill"),State.Run.Kills,1);
+                TestEqual(TEXT("Keep live credit for a restart"),State.Stamps.FindRef(Q.Counter).Count,1);
+            }
+            State.Observe(FString::Printf(TEXT("You have killed %d %s! Your task is complete!"),Q.Required,*Plural),TEXT(""),0,125);
+            TestTrue(TEXT("Must still turn in"),State.Run.Phase==EPhase::Return&&!State.Run.Reward);
+            State.Observe(Q.Reward,Q.Contact,ACEChatMessageType::Tell,126);
+            TestFalse(TEXT("Cannot finish before speaking to NPC again"),State.Run.Reward);
+            State.Run.Sent=127;State.Observe(Q.Reward,Q.Contact,ACEChatMessageType::Tell,128);
+        }
+        TestTrue(TEXT("Reward confirmation"),State.Run.Reward);
+        State.Finish(TEXT("Complete"));
+        TestFalse(TEXT("Stop discards the route"),State.Running||State.Run.Reward||State.Run.Index!=INDEX_NONE);
+    }
+    return true;
+}
+
+// Export the actual selectable combinations (including generated entries).
+// Run with -AutoQuestAudit. No character state is read or written.
+static bool WriteAutoQuestAudit()
+{
+    using namespace ACEAutoQuest;
+    FString Output=TEXT("id\tchoice\tquest\tnpc\tcontact\tlevel\tmaximum\tflag\tcounter\tcount\tarea\tprerequisite\titem\tinput\tresult\treward\tsource\tmode\tobjectives\ttimers\ttargets\taccess\tcontacts\tguide\tlabel\tcontract\talternate\tbonus\n");
+    for(int32 I=0;I<Catalog().Num();++I)
+    {
+        const auto& Q=Catalog()[I];
+        for(int32 J=0;J<FMath::Max(1,Q.Offers.Num());++J)
+        {
+            const FOffer Choice=Q.Offers.IsValidIndex(J)?Q.Offers[J]:FOffer{};
+            const auto Resolved=AcquisitionChoice(I,J);
+            const auto& Route=Catalog()[Resolved.Index];
+            const uint32 Input=Route.Offers.IsValidIndex(Resolved.Offer)?Route.Offers[Resolved.Offer].WCID:0;
+            const int32 Preparation=Route.Preparation(Resolved.Offer);
+            const bool Staged=Catalog().IsValidIndex(Preparation);
+            const int32 Stage=Staged?Preparation:Resolved.Index;
+            const auto& Entry=Catalog()[Stage];
+            const uint32 Item=Staged&&!Entry.Offers.IsEmpty()?Entry.Offers[0].WCID:Input;
+            FSequence Sequence;
+            Sequence.Plan(Stage,Staged?0:Resolved.Offer,{},0);
+            TArray<FString> Objectives,Timers,Targets,Access,Visits;
+            auto Describe=[&](uint32 Id)
+            {
+                if(!Id)return;
+                Objectives.AddUnique(LexToString(Id));
+                const auto Flag=ComponentFlag(Id);
+                if(!Flag.IsEmpty())Timers.AddUnique(Flag);
+                if(const auto* Site=CollectionSite(Id))
+                {
+                    Access.AddUnique(Site->Entrance);
+                    if(Site->Creature)Targets.AddUnique(LexToString(Site->Creature));
+                }
+            };
+            for(const auto& Visit:Entry.Contacts)
+                Visits.Add(FString::Printf(TEXT("%u:%u:%u:%s"),Visit.NPC,Visit.Input,Visit.Output,Visit.Name));
+            if(Q.Research())
+            {
+                for(const auto& Task:Catalog())if(Task.NPC==37602)
+                {
+                    Timers.Add(Task.Counter);Timers.Add(Task.Flag);
+                    for(const auto& Target:Task.Targets)Targets.Add(LexToString(Target.WCID));
+                }
+                for(const auto* Key:{TEXT("jondorturnin"),TEXT("temoscepterwait"),TEXT("jawaqheadwait"),TEXT("spoketojondor"),TEXT("societyflag")})
+                    Timers.Add(Key);
+            }
+            if(Entry.KillReward)
+            {
+                Describe(Entry.KillReward);
+                Timers.AddUnique(Entry.Counter);
+                Timers.AddUnique(Entry.Prerequisite);
+            }
+            Describe(Item);
+            for(const auto& Task:Sequence.Steps)
+            {
+                Describe(Task.Output);
+                if(!Q.Gates.IsEmpty())
+                {
+                    const auto Site=Tower::Site(Q,Task);
+                    Access.AddUnique(Site.Entrance);
+                    if(Site.Creature)Targets.AddUnique(LexToString(Site.Creature));
+                }
+            }
+            for(const auto& Target:Entry.Targets)Targets.AddUnique(LexToString(Target.WCID));
+            const TCHAR* Mode=!Q.Gates.IsEmpty()?TEXT("Tower"):
+                Q.Research()?TEXT("Sequence"):!Item?TEXT("Kill task"):Entry.TrophyHunt()?TEXT("Trophy hunt"):
+                (!Sequence.Steps.IsEmpty()||Entry.KillReward)?TEXT("Sequence"):CollectionSite(Item)?TEXT("Collection"):TEXT("Bring item");
+            const TArray<FString> Fields={LexToString(I),LexToString(J),Q.Name,LexToString(Q.NPC),Q.Contact,
+                LexToString(Q.MinLevel),LexToString(Q.MaxLevel),Q.Flag,Q.Counter,LexToString(Entry.Required),Q.StartArea,Q.Prerequisite,
+                LexToString(Choice.WCID),Choice.Item,LexToString(Choice.Result),Choice.Label,Staged?Entry.Name:FString(),
+                Mode,FString::Join(Objectives,TEXT(",")),FString::Join(Timers,TEXT(",")),FString::Join(Targets,TEXT(",")),
+                FString::Join(Access,TEXT(" / ")),FString::Join(Visits,TEXT("|")),Q.Guide,Q.DisplayName(),Q.ContractId?LexToString(Q.ContractId):FString(),
+                Input!=Choice.WCID?LexToString(Input):FString(),Choice.Bonus?LexToString(Choice.Bonus):FString()};
+            Output+=FString::Join(Fields,TEXT("\t"))+TEXT("\n");
+        }
+    }
+    return FFileHelper::SaveStringToFile(Output,*(FPaths::ProjectSavedDir()/TEXT("AutoQuestAudit.tsv")),
+        FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestCatalogTest,"ACE.Plugins.AutoQuest.Catalog",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestCatalogTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    TSet<FString> Names,Labels,HubFlags,Counters;
+    if(FParse::Param(FCommandLine::Get(),TEXT("AutoQuestAudit")))
+        TestTrue(TEXT("Write Auto Quest audit"),WriteAutoQuestAudit());
+    TestEqual(TEXT("Major stone pickup"),PickupDelay(6125),int64(3600));
+    TestEqual(TEXT("Castle log pickup"),PickupDelay(32714),int64(1123200));
+    TestEqual(TEXT("Brentsella pickup"),PickupDelay(4797),int64(518400));
+    TestEqual(TEXT("Braid Mansion pickup"),PickupDelay(30496),int64(72000));
+    TestEqual(TEXT("Water Temple bottle pickup"),PickupDelay(5126),int64(518400));
+    int32 Alternatives=0;
+    for(int32 I=0;I<Catalog().Num();++I)
+    {
+        const auto& Q=Catalog()[I];
+        for(int32 J=0;J<Q.Offers.Num();++J)
+        {
+            const auto Via=AcquisitionChoice(I,J);
+            if(Via.Index==I&&Via.Offer==J)continue;
+            ++Alternatives;
+            const auto& Source=Catalog()[Via.Index];
+            const auto& Proof=Source.Offers[Via.Offer];
+            TestEqual(TEXT("Same recipient"),Source.NPC,Q.NPC);
+            TestEqual(TEXT("Same principal reward"),Proof.Result,Q.Offers[J].Result);
+            TestEqual(TEXT("Same quest credit"),Source.Flag,Q.Flag);
+            TestEqual(TEXT("Only original retired tokens give a bonus"),Q.Offers[J].Bonus!=0,Q.NPC!=42126);
+            TestTrue(TEXT("No false bonus"),!Proof.Bonus);
+            FSequence Seq;
+            Seq.Plan(Via.Index,Via.Offer,{},0);
+            TestTrue(*Q.Name,Seq.Current()||CollectionSite(Proof.WCID)||Source.Preparation(Via.Offer)!=INDEX_NONE);
+        }
+    }
+    TestEqual(TEXT("Five alternate proofs and twelve retired token exchanges"),Alternatives,17);
+    int32 Proofs=0,Banners=0,Trophies=0,Notes=0;
+    for(int32 I=0;I<Catalog().Num();++I)
+    {
+        const auto& Q=Catalog()[I];
+        TestFalse(*Q.Name,Names.Contains(Q.Name));Names.Add(Q.Name);
+        TestFalse(*Q.DisplayName(),Labels.Contains(Q.DisplayName()));Labels.Add(Q.DisplayName());
+        if(!Q.Gates.IsEmpty())continue;
+        FACEAutoQuestState State;
+        State.Run.Index=I;State.Requested=1;
+        TestFalse(*Q.Name,State.Blocked(I,Q.MinLevel-1,500).IsEmpty());
+        // Rothe checks the Mark only when it is handed to him, never
+        // when accepting the independent Gladiator kill task.
+        if(Q.NPC==5177||Q.NPC==5180||Q.Flag==TEXT("rithwiccelcyndring")||Q.NPC==16892||Q.NPC==19354)
+        {
+            FACEAutoQuestState Denied;
+            Denied.Running=true;Denied.Run.Index=I;Denied.Run.Phase=EPhase::Confirm;Denied.Run.Sent=1;
+            Denied.Observe(Q.Refused,Q.Contact,ACEChatMessageType::Tell,2);
+            TestTrue(*Q.Name,Denied.Run.Failed&&!Denied.Run.Reward&&!Denied.Stamps.Contains(Q.Flag));
+        }
+        if(Q.NPC==5177||Q.NPC==5180)
+        {
+            FSequence Wrong;
+            Wrong.Plan(I,0,{{Q.NPC==5177?5173u:5172u,1}},0);
+            TestEqual(TEXT("Other Thank You Note cannot skip the route"),Wrong.Steps.Num(),3);
+        }
+        if(Q.SourceNPC)
+        {
+            const int32 Source=Q.Preparation(0);
+            if(!TestTrue(*Q.Name,Catalog().IsValidIndex(Source)))return false;
+            const auto& Producer=Catalog()[Source];
+            TestTrue(*Q.Name,Producer.NPC==Q.SourceNPC&&Producer.ProducedItem()==Q.Offers[0].WCID&&
+                Producer.MinLevel<=Q.MinLevel&&Producer.Preparation(0)==INDEX_NONE);
+        }
+        if(Q.Research())
+        {
+            FSequence Papers;
+            Papers.Plan(I,0,{},0);
+            TestTrue(TEXT("Fresh research requires the Blight Spirit quest"),Papers.NeedsSpirits);
+            for(int32 Bits=0;Bits<7;++Bits)
+            {
+                Papers.Plan(I,0,{{37614,1},{37615,1},{37616,1}},0,Bits);
+                int32 Mask=Bits;
+                for(const auto& Task:Papers.Steps)
+                {
+                    if(!TestTrue(TEXT("Copy held manifesto"),Task.Target==37610&&Task.Source>=37614&&Task.Source<=37616))return false;
+                    const int32 Flag=1<<(Task.Source-37614);
+                    TestFalse(TEXT("Never resubmit credited book"),(Mask&Flag)!=0);
+                    Mask|=Flag;
+                }
+                TestEqual(TEXT("Complete all seven credit masks"),Mask,7);
+            }
+            Papers.Plan(I,0,{{37618,1},{37613,1},{80302,1}},0);
+            TestFalse(TEXT("Existing key and letters skip those kills"),Papers.NeedsSpirits||
+                Papers.Steps.ContainsByPredicate([](const FTask& T){return T.Output==37613||T.Output==80300;}));
+        }
+        else if(Q.PetShop())
+        {
+            FSequence Delivery;
+            Delivery.Plan(I,0,{},0);
+            if(!TestTrue(*Q.Name,Delivery.Steps.Num()==9&&Delivery.RepliesDue==4&&Delivery.Steps.Last().Output==33930))return false;
+            FRun Journey;
+            FVector2D Previous=Q.Meeting;
+            for(int32 J=0;J<Delivery.Steps.Num();++J)
+            {
+                const auto& Stop=*Delivery.Steps[J].Contact;
+                if(J>=1&&J<=4)TestEqual(TEXT("Exact response to Larinne"),Stop.Output,Delivery.Steps[J+4].Source);
+                const auto Next=Map(Stop.Cell>>16,Stop.Point.X,Stop.Point.Y);
+                if(Q.NPC==33935&&Next!=Previous)
+                    TestFalse(*FString::Printf(TEXT("Pet shop trip to %s"),Stop.Name),Plan(Previous,Next,Journey,Q.MinLevel).IsEmpty());
+                Previous=Next;
+            }
+            Delivery.Plan(I,0,{{33933,1},{33928,1},{33929,1}},0);
+            TestTrue(TEXT("One reply submitted, one ready, two letters left"),Delivery.RepliesDue==3&&
+                Delivery.Steps.Num()==5&&Delivery.Current()->Target==5197&&Delivery.Steps.Last().Output==33930);
+            Delivery.Plan(I,0,{{33934,1}},0);
+            TestTrue(TEXT("Any last reply can earn the token"),Delivery.RepliesDue==1&&
+                Delivery.Current()->Source==33934&&Delivery.Current()->Output==33930);
+            Delivery.Plan(I,0,{{33930,1}},0);
+            TestTrue(TEXT("Use an existing token"),Delivery.Steps.IsEmpty());
+        }
+        else if(Q.GatherAll)
+        {
+            const int32 N=Q.Contacts.Num();
+            for(const auto& Step:Q.Contacts)
+            {
+                if(!Step.Input)continue;
+                TestTrue(*Q.Name,Catalog().ContainsByPredicate([&](const FQuest& Single)
+                {
+                    return !Single.GatherAll&&Single.NPC==Step.NPC&&Single.Offers.Num()==1&&
+                        Single.Offers[0].WCID==Step.Input&&Single.Offers[0].Result==Step.Output&&
+                        Single.PickupFlag()==ComponentFlag(Step.Input);
+                }));
+                if(Step.Output)TestFalse(*Q.Name,ComponentName(Step.Output).IsEmpty());
+            }
+            FACEAutoQuestState Dialogue;
+            Dialogue.Running=true;Dialogue.Run.Index=I;Dialogue.Run.Phase=EPhase::Hunt;
+            auto& Delivery=Dialogue.Run.Sequence;
+            Delivery.Plan(I,0,{},0);
+            int32 Replies=0;
+            while(const auto* Step=Delivery.Current())
+            {
+                if(const auto* Contact=Step->Contact)
+                {
+                    Delivery.Pending=1;Dialogue.Run.Speaker=42;
+                    Dialogue.Observe(Contact->Reply,TEXT("Other"),ACEChatMessageType::Tell,2);
+                    Dialogue.Observe(TEXT("Hello"),Contact->Name,ACEChatMessageType::Tell,3);
+                    TestFalse(TEXT("Ignore unrelated dialogue during delivery"),Delivery.Confirmed);
+                    Dialogue.Observe(Contact->Reply,Contact->Name,ACEChatMessageType::Tell,4);
+                    TestTrue(*Q.Name,Delivery.Confirmed&&!Dialogue.Run.Reward);
+                    ++Replies;
+                }
+                Delivery.Advance();
+            }
+            TestEqual(TEXT("All intermediate replies before final delivery"),Replies,N);
+            const auto Trophy=Q.Offers[0].WCID;
+            TestTrue(*Q.Name,Catalog().ContainsByPredicate([&](const FQuest& Single)
+            {
+                return !Single.GatherAll&&Single.NPC==Q.NPC&&Single.Offers.Num()==1&&Single.Offers[0].WCID==Trophy&&
+                    Single.PickupFlag()==Q.PickupFlag()&&Single.Offers[0].Result==Q.Offers[0].Result;
+            }));
+            FSequence Job;
+            TMap<uint32,int32> Access;
+            if(Q.NPC==28094)
+            {
+                Job.Plan(I,0,{},0);
+                if(!TestTrue(TEXT("Fortress before Hidden Entrance"),Job.Steps.Num()==20&&Job.Steps[0].Output==28073))return false;
+                Job.Plan(I,0,{},0x017d016d);
+                TestTrue(TEXT("Do not leave for blueprints when inside Burun Hold"),Job.Steps.Num()==19&&Job.Steps[0].Output==28120);
+                Access.Add(28073,1);
+            }
+            Job.Plan(I,0,Access,0);
+            const int32 Intro=Q.NPC==28094?0:1;
+            const int32 Exchanges=N-Intro;
+            if(!TestTrue(*Q.Name,Job.Steps.Num()==Intro+2*Exchanges+1&&
+                Job.Current()->Kind==(Intro?ETask::Visit:ETask::Collect)))return false;
+            TMap<uint32,int32> Stock{{Trophy,1}};
+            for(int32 J=Intro;J<N;++J)
+            {
+                const auto Item=Q.Contacts[J].Input;
+                TestTrue(*Q.Name,Job.Steps[J].Kind==ETask::Collect&&Job.Steps[J].Output==Item&&
+                    !ComponentName(Item).IsEmpty()&&CollectionSite(Item)&&!ComponentFlag(Item).IsEmpty());
+                TestTrue(*Q.Name,Job.Steps[Exchanges+1+J].Contact==&Q.Contacts[J]&&Job.Steps[Exchanges+1+J].Source==Item);
+                Stock.Add(Item,1);
+            }
+            TestTrue(*Q.Name,Job.Steps[N].Output==Trophy&&CollectionSite(Trophy)&&
+                (Q.NPC==5195?CollectionSite(Trophy)->Chest!=0:Q.NPC==28094?CollectionSite(Trophy)->Portal==28100:CollectionSite(Trophy)->Creature!=0));
+            Access.Add(Trophy,1);Job.Plan(I,0,Access,0);
+            TestTrue(TEXT("Final item alone cannot skip supplies"),Job.Steps.Num()==2*Exchanges&&Job.Current()->Kind==ETask::Collect);
+            Job.Plan(I,0,Stock,0);
+            TestTrue(TEXT("With everything in packs go straight to deliveries"),Job.Steps.Num()==Exchanges&&Job.Current()->Kind==ETask::Exchange);
+            Job.Plan(I,0,{},CollectionSite(Trophy)->EntryCell);
+            TestTrue(TEXT("Resume inside dungeon"),Job.Current()&&Job.Current()->Kind==ETask::Collect);
+        }
+        else if(!Q.Contacts.IsEmpty())
+        {
+            FACEAutoQuestState Dialogue;
+            Dialogue.Running=true;Dialogue.Run.Index=I;Dialogue.Run.Phase=EPhase::Hunt;
+            auto& Sequence=Dialogue.Run.Sequence;
+            Sequence.Plan(I,0,{},0);
+            const bool Water=Q.Offers.Num()==1&&Q.Offers[0].WCID==5126;
+            uint32 Held=0;
+            for(int32 J=0;J<Q.Contacts.Num();++J)
+            {
+                const auto& Visit=Q.Contacts[J];
+                if(!TestTrue(*Q.Name,Sequence.Current()&&Sequence.Current()->Contact==&Visit&&Visit.Input==Held))return false;
+                Sequence.Pending=1;Dialogue.Run.Speaker=10;
+                Dialogue.Observe(Visit.Reply,TEXT("Other"),ACEChatMessageType::Tell,2);
+                Dialogue.Observe(TEXT("Hello"),Visit.Name,ACEChatMessageType::Tell,3);
+                TestFalse(TEXT("Ignore unrelated dialogue"),Sequence.Confirmed);
+                Dialogue.Observe(Visit.Reply,Visit.Name,ACEChatMessageType::Tell,4);
+                TestTrue(*Q.Name,Sequence.Confirmed&&!Dialogue.Run.Reward);
+                Held=Visit.Output;
+                if(Held)
+                {
+                    TestFalse(*Q.Name,ComponentName(Held).IsEmpty());
+                    FSequence Resume;
+                    Resume.Plan(I,0,{{Held,1}},0);
+                    TestEqual(*Q.Name,Resume.Steps.Num(),Q.Contacts.Num()-J-1+(Water?1:0));
+                }
+                Sequence.Advance();
+                TestFalse(TEXT("Clear stale reply"),Sequence.Confirmed);
+            }
+            if(Water)
+            {
+                const auto* Site=CollectionSite(5126);
+                TestTrue(TEXT("Shin Ro key opens the Water Temple chest"),Site&&Site->Key==Held&&Site->Chest==5756&&
+                    Sequence.Current()&&Sequence.Current()->Output==5126&&Sequence.Current()->Kind==ETask::Collect);
+                FSequence Loaded;
+                Loaded.Plan(I,0,{{1248,1}},0);
+                TestEqual(TEXT("Unrelated key cannot skip the letter"),Loaded.Steps.Num(),3);
+                Loaded.Plan(I,0,{{5126,1}},0);
+                TestTrue(TEXT("Take a held bottle straight to Shin Ro"),Loaded.Steps.IsEmpty());
+                Held=5126;
+            }
+            if(Q.NPC==37603)
+            {
+                TestTrue(TEXT("Visit the landing before hunting the rat"),Sequence.Current()&&Sequence.Current()->Kind==ETask::Approach);
+                FSequence WithKey;
+                WithKey.Plan(I,0,{{37613,1}},0);
+                TestTrue(TEXT("Key skips the rat but still opens the chest"),WithKey.Steps.Num()==3&&
+                    WithKey.Steps.Last().Kind==ETask::Collect&&WithKey.Steps.Last().Output==80301);
+            }
+            TestTrue(*Q.Name,Q.Offers.IsEmpty()?!Held:
+                (Held?Held==Q.Offers[0].WCID:CollectionSite(Q.Offers[0].WCID)!=nullptr));
+        }
+        if(Q.NPC==32650)TestTrue(*Q.Name,Q.Prerequisite.IsEmpty());
+        if(!Q.Prerequisite.IsEmpty()&&!Q.TrophyHunt())
+        {
+            TestEqual(TEXT("Can acquire prerequisite"),State.Blocked(I,Q.MinLevel,500).IsEmpty(),!Q.Contacts.IsEmpty());
+            State.Observe(Q.Prerequisite+TEXT(" - 1 solves (100)\"\" 1 0"),TEXT(""),0,2);
+        }
+        TestTrue(*Q.Name,State.Blocked(I,Q.MinLevel,500).IsEmpty());
+        if(Q.MaxLevel)
+        {
+            TestTrue(*Q.Name,State.Blocked(I,Q.MaxLevel,500).IsEmpty());
+            TestFalse(*Q.Name,State.Blocked(I,Q.MaxLevel+1,500).IsEmpty());
+        }
+        TestTrue(*Q.Name,Q.NPC&&(Q.NPC==38045||!Q.Reward.IsEmpty())&&!Q.Contact.IsEmpty());
+        if(!Q.Flag.IsEmpty())
+        {
+            State.Observe(Q.Flag+TEXT(" - 2 solves (100)\"\" -1 300"),TEXT(""),0,3);
+            TestFalse(*Q.Name,State.Blocked(I,275,399).IsEmpty());
+            TestTrue(*Q.Name,State.Blocked(I,275,400).IsEmpty());
+            State.RecordReward(501);
+            TestEqual(TEXT("Shard timer survives hand-in"),State.Stamps.FindRef(Q.Flag).Delay,int64(300));
+            TestEqual(TEXT("Server count incremented"),State.Stamps.FindRef(Q.Flag).Count,3);
+        }
+        if(Q.HubCell)
+        {
+            HubFlags.Add(Q.Flag);Proofs+=Q.Offers.Num();
+            TestEqual(TEXT("Warden cell"),Q.HubCell>>16,0x8a02u);
+            State.Stamps.Reset();State.RecordReward(500);
+            TestFalse(TEXT("Warden reward permanent"),State.Blocked(I,275,1000000).IsEmpty());
+        }
+        if(Q.Name.StartsWith(TEXT("Tumerok Banner")))Banners+=Q.Offers.Num();
+        TSet<uint32> Accepted;
+        for(const auto& O:Q.Offers)
+        {
+            TestTrue(*Q.Name,O.WCID&&!O.Item.IsEmpty()&&!O.Label.IsEmpty()&&!Accepted.Contains(O.WCID));
+            Accepted.Add(O.WCID);
+        }
+        if(Q.TrophyHunt()&&Q.Counter.IsEmpty()&&!Q.HubCell&&!Q.NeedsFigurine()&&Q.Offers[0].Result)
+        {
+            ++Trophies;
+            TestTrue(*Q.Name,Q.Patrol.Num()>=(Q.NPC==31364?1:3)&&Q.Offers.Num()==1&&Q.Offers[0].Result);
+            State.Running=true;State.Run.Phase=EPhase::Hunt;
+            State.Observe(TEXT("You have killed 1 ")+Q.Targets[0].Plural()+TEXT("! Your task is complete!"),{},0,5);
+            TestTrue(TEXT("Wait for the actual drop"),State.Run.Phase==EPhase::Hunt&&!State.Run.Reward);
+        }
+        if(!Q.GatherAll&&!Q.SourceNPC&&(Q.NPC==28094||Q.NPC==25682))
+        {
+            ++Notes;
+            const auto* Final=CollectionSite(Q.Offers[0].WCID);
+            const FCollectionSite* Next=nullptr;
+            const auto* First=CollectionLeg(Final,0,Next);
+            if(!TestTrue(*Q.Name,First&&First->Portal==(Q.NPC==28094?28096u:25684u)))return false;
+            for(auto* Leg=First;Leg;Leg=Next)
+            {
+                if(!TestTrue(*Q.Name,CollectionLeg(Final,Leg->EntryCell,Next)==Leg&&
+                    (Next?Leg->Item==Next->Portal:Leg==Final)))return false;
+            }
+            const FString Flag=Q.PickupFlag();
+            TestFalse(*Q.Name,Flag.IsEmpty()||Counters.Contains(Flag));Counters.Add(Flag);
+        }
+        if(Q.Counter.IsEmpty())continue;
+        TestFalse(*Q.Name,Counters.Contains(Q.Counter));Counters.Add(Q.Counter);
+        TestTrue(*Q.Name,Q.Required>0&&Q.Patrol.Num()>1&&!Q.Targets.IsEmpty());
+        FRun Travel;
+        TestFalse(*(Q.Name+TEXT(" outbound")),Plan(Q.Meeting,Q.Patrol[0],Travel,Q.MinLevel).IsEmpty());
+        TestFalse(*(Q.Name+TEXT(" return")),Plan(Q.Patrol.Last(),Q.Meeting,Travel,Q.MinLevel).IsEmpty());
+        for(const auto& Target:Q.Targets)
+        {
+            State.Running=true;State.Run.Phase=EPhase::Hunt;State.Run.Kills=0;
+            TestTrue(*Target.Name,Q.Matches(Target.WCID));
+            State.Observe(FString::Printf(TEXT("You have killed %d %s extra! Your task is complete!"),Q.Required,*Target.Plural()),TEXT(""),0,5);
+            TestEqual(TEXT("No partial name credit"),State.Run.Kills,0);
+            State.Observe(FString::Printf(TEXT("You have killed %d %s! Your task is complete!"),Q.Required,*Target.Plural()),TEXT(""),0,6);
+            TestTrue(*Target.Name,State.Run.Phase==EPhase::Return&&State.Run.Kills==Q.Required);
+        }
+    }
+    TestEqual(TEXT("All ACE Warden flags"),HubFlags.Num(),22);
+    TestEqual(TEXT("Accepted Warden proof classes"),Proofs,39);
+    TestEqual(TEXT("Recruiters and framers"),Banners,177);
+    TestEqual(TEXT("Outdoor item exchanges"),Trophies,217);
+    TestEqual(TEXT("Individual reports and notes"),Notes,15);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestDefenseTest,"ACE.Plugins.AutoQuest.OutdoorDefense",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestDefenseTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    FRun Run;
+    Run.Change(EPhase::Hunt,10.);
+    auto& D=Run.Defense;
+    auto Check=[&](const TCHAR* What,double Now,int32 Health,int32 Count,uint32 Attacker,uint32 Expected)
+    {
+        D.Update(Now,Health,100,Count,Attacker,{},0);
+        TestEqual(What,D.Target,Expected);
+    };
+    Check(TEXT("Start with no health baseline"),10.,100,5,7,0);
+    Check(TEXT("A pack alone is safe to bypass"),11.,100,5,7,0);
+    Check(TEXT("Six percent from a lone enemy is below burst threshold"),12.,94,1,7,0);
+    Check(TEXT("Earlier damage ages out"),17.,88,1,7,0);
+    Check(TEXT("Significant hits add up over four seconds"),18.,82,1,7,7);
+    Run.Change(EPhase::Hunt,19.);
+    Check(TEXT("Changing search areas preserves defense"),20.,84,1,7,7);
+    Check(TEXT("Evading cannot renew defense indefinitely"),23.,84,1,7,0);
+    Check(TEXT("Do not pick an arbitrary bystander on health loss"),24.,65,4,0,0);
+    Check(TEXT("Low health and a fresh hit warrant defense"),25.,64,1,8,8);
+    Run.Change(EPhase::Return,25.5);
+    TestEqual(TEXT("Defense ends with the hunt"),D.Target,0u);
+    D.Update(26.,100,100,1,8,1,9);
+    D.Update(27.,60,60,1,8,1,9);
+    TestEqual(TEXT("Loss of a max-health buff is not an attack"),D.Target,0u);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestRareTest,"ACE.Plugins.AutoQuest.RarePickup",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestRareTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    FRun Run;
+    Run.Phase=EPhase::Hunt;
+    auto& Rare=Run.Rares;
+    FJsonObject World;
+    FString Status;
+    TSharedPtr<FJsonObject> Intent;
+    auto Step=[&](double Now)
+    {
+        Intent.Reset();
+        if(!Rare.Decide(World,Now,Intent,Status))return FString(TEXT("stopped"));
+        if(!Intent)return FString(TEXT("resume"));
+        FString Action;
+        if(!Intent->TryGetStringField(TEXT("action"),Action))return FString(TEXT("wait"));
+        return Action;
+    };
+    auto Is=[&](const TCHAR* Message,double Now,const TCHAR* Expected,uint32 Id=0)
+    {
+        const auto Result=Step(Now);
+        TestEqual(Message,Result,FString(Expected));
+        if(Id)TestTrue(TEXT("Correct inventory or corpse GUID"),Intent&&Intent->HasField(TEXT("item"))&&Intent->GetNumberField(TEXT("item"))==Id);
+    };
+    auto Body=MakeShared<FJsonObject>();
+    Body->SetNumberField(TEXT("id"),0x81639d86u);
+    Body->SetNumberField(TEXT("distance"),28.);
+    Body->SetNumberField(TEXT("observed_age"),1.);
+    World.SetArrayField(TEXT("corpses"),{MakeShared<FJsonValueObject>(Body)});
+    Rare.Observe(TEXT("+Hunter"),TEXT("Hunter Two has discovered the Ruby!"),100.);
+    Is(TEXT("Ignore another player's discovery"),100.,TEXT("resume"));
+    Rare.CheckUntil=103.;
+    Is(TEXT("Appraise fresh corpse after own kill"),100.,TEXT("identify"),0x81639d86u);
+    Body->SetBoolField(TEXT("identified"),true);
+    Body->SetBoolField(TEXT("rare"),true);
+    Is(TEXT("Never open a stranger's rare corpse"),104.,TEXT("resume"));
+    Body->SetBoolField(TEXT("own_kill"),true);
+    Body->SetBoolField(TEXT("rare"),false);
+    Is(TEXT("Ordinary loot remains with the quest policy"),105.,TEXT("resume"));
+    Rare.Observe(TEXT("+Hunter"),TEXT("Hunter has discovered the Ruby!"),106.);
+    Run.Change(EPhase::Return,107.);
+    Is(TEXT("Hold turn-in while waiting for the announced rare"),107.,TEXT("wait"));
+    Body->SetBoolField(TEXT("rare"),true);
+    Is(TEXT("Approach own rare despite disabled profile looting"),108.,TEXT("open_corpse"),0x81639d86u);
+    World.SetNumberField(TEXT("container"),0x81639d86u);
+    World.SetBoolField(TEXT("container_is_corpse"),true);
+    Is(TEXT("Wait for contents"),109.,TEXT("wait"));
+    World.SetBoolField(TEXT("contents_ready"),true);
+    auto MakeItem=[](uint32 Id,uint32 WCID,int32 Count)
+    {
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetNumberField(TEXT("id"),Id);
+        Row->SetNumberField(TEXT("wcid"),WCID);
+        Row->SetNumberField(TEXT("count"),Count);
+        return Row;
+    };
+    auto Ordinary=MakeItem(91,10960,1),Drop=MakeItem(92,30183,1),Pack=MakeItem(93,30183,2);
+    Ordinary->SetStringField(TEXT("name"),TEXT("Clay Figurine"));
+    Drop->SetNumberField(TEXT("icon_underlay"),0x06005b0c);
+    World.SetArrayField(TEXT("inventory"),{MakeShared<FJsonValueObject>(Pack)});
+    World.SetArrayField(TEXT("contents"),{MakeShared<FJsonValueObject>(Ordinary),MakeShared<FJsonValueObject>(Drop)});
+    Is(TEXT("Rare precedes figurine and ignores profile rules"),110.,TEXT("loot"),92);
+    Is(TEXT("Do not duplicate a pending transfer"),111.,TEXT("wait"));
+    Is(TEXT("Retry when the rare is still in the corpse"),113.,TEXT("loot"),92);
+    World.SetArrayField(TEXT("contents"),{MakeShared<FJsonValueObject>(Ordinary)});
+    Is(TEXT("Disappearance alone cannot complete pickup"),114.,TEXT("wait"));
+    Pack->SetNumberField(TEXT("count"),3);
+    Is(TEXT("Inventory merge confirms pickup"),115.,TEXT("close_corpse"));
+    TestTrue(TEXT("Leave quest item available for UCM"),Intent&&!Intent->HasField(TEXT("completed")));
+    World.SetNumberField(TEXT("container"),0);
+    Is(TEXT("Resume without opening the same corpse again"),116.,TEXT("resume"));
+    Rare={};
+    Is(TEXT("Appraisal alone detects rare if chat filtered"),117.,TEXT("open_corpse"),0x81639d86u);
+    World.SetNumberField(TEXT("container"),0x81639d86u);
+    World.SetArrayField(TEXT("contents"),{MakeShared<FJsonValueObject>(Drop)});
+    Is(TEXT("Request pickup for unannounced rare"),118.,TEXT("loot"),92);
+    auto Unconfirmed=Rare;
+    World.SetArrayField(TEXT("inventory"),{MakeShared<FJsonValueObject>(Drop)});
+    World.SetNumberField(TEXT("container"),0);
+    Is(TEXT("Inventory GUID confirms pickup after corpse closes"),119.,TEXT("wait"));
+    Is(TEXT("Continue after direct inventory pickup"),120.,TEXT("resume"));
+    Rare=Unconfirmed;
+    World.SetArrayField(TEXT("inventory"),{});
+    Is(TEXT("Never walk away after a failed rare pickup"),170.,TEXT("stopped"));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestPatrolTest,"ACE.Plugins.AutoQuest.OutdoorSearch",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestPatrolTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    FRun Run;
+    Run.Index=Catalog().IndexOfByPredicate([](const FQuest& Q){return Q.Matches(29353);});
+    if(!TestTrue(TEXT("Arctic hunt exists"),Catalog().IsValidIndex(Run.Index)))return false;
+    const auto& Q=Catalog()[Run.Index];
+    const auto Ridge=Map(0x27f4,55.695,152.086);
+    const auto Caul=Map(0x0909,37.116,83.788);
+    const TArray<FTravel> Shortcuts={
+        {ETravel::Direct,49563,43,TEXT("Facility Hub Portal Gem"),Map(0x8a02,58.6391,-89.9231),0x8a020212,0,60.},
+        {ETravel::Spell,48,0,TEXT("Primary Portal Recall"),Q.Patrol[0],0,0,10.}
+    };
+    Run.Change(EPhase::Hunt,10.);
+    Run.EnterPatrol(Caul,11.);
+    Plan(Caul,Q.Patrol[0],Run,275,Shortcuts);
+    TestTrue(TEXT("Travel to the hunting grounds can still use a recall"),!Run.Patrolling&&Run.Travel.Kind==ETravel::Spell);
+    Run.EnterPatrol(Ridge,12.);
+    TestTrue(TEXT("Enter an active outdoor search at a nearby point"),Run.Patrolling&&
+        FVector2D::Distance(Ridge,Q.Patrol[Run.Patrol])*240.<100.);
+    auto Path=Plan(Ridge,Q.Patrol[0],Run,275,Shortcuts);
+    TestTrue(TEXT("No hub detour even when a recall lands exactly at the next objective"),
+        Path.Num()==1&&!Path[0].TravelExit&&Run.Travel.Kind==ETravel::None);
+    Run.Plan=Path;Run.Overland=true;
+    const auto IceGoal=Map(0x26f0,72,72);
+    auto Ice=[&](double X){return Run.SearchLoop(Map(0x26f0,X,152),IceGoal);};
+    TestFalse(TEXT("An initial detour is allowed"),Ice(72)||Ice(46)||Ice(72)||Ice(94));
+    TestTrue(TEXT("Repeating the ice traverse without closing on the objective is a loop"),Ice(72));
+    const int32 Failed=Run.Patrol;
+    TestTrue(TEXT("Recover blocked movement locally"),Run.RecoverBlockedRoute()&&Run.Patrolling&&Run.Patrol!=Failed);
+    TestFalse(TEXT("A new search area starts with a fresh progress record"),Ice(72)||Ice(72));
+    for(int I=0;I<Q.Patrol.Num();++I)
+        if(I!=Failed)TestTrue(TEXT("Choose the closest remaining point"),
+            FVector2D::DistSquared(Ridge,Q.Patrol[Run.Patrol])<=FVector2D::DistSquared(Ridge,Q.Patrol[I]));
+    TSet<int32> Seen{Failed};
+    for(int I=1;I<Q.Patrol.Num();++I)
+    {
+        const auto At=Q.Patrol[Run.Patrol];
+        Seen.Add(Run.Patrol);
+        Run.EnterPatrol(At,12.+I);
+        if(!TestTrue(TEXT("Arrival advances the search"),Run.NextPatrolPoint(false,12.+I)))return false;
+        Path=Plan(At,Q.Patrol[Run.Patrol],Run,275,Shortcuts);
+        TestTrue(TEXT("Walk the circuit including wraparound"),Path.Num()==1&&!Path[0].TravelExit&&Run.Patrolling);
+    }
+    TestTrue(TEXT("Cover each area once per sweep without granting credit"),Seen.Num()==Q.Patrol.Num()&&!Run.Kills);
+    for(int I=1;I<Q.Patrol.Num();++I)
+        TestTrue(TEXT("A blocked point does not end a sweep"),Run.NextPatrolPoint(true,100.+I));
+    TestFalse(TEXT("Stop instead of cycling all blocked points"),Run.NextPatrolPoint(true,200.));
+    Run.Change(EPhase::Return,201.);
+    TestFalse(TEXT("Turn-in releases the on-foot restriction"),Run.Patrolling);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestTravelTest,"ACE.Plugins.AutoQuest.Travel",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestTravelTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    const auto Caul=Map(0x0909,37.116,83.788),Town=Map(7,70,-80),Hub=Map(0x8a02,58.6391,-89.9231);
+    const auto Goal=Map(0x27ec,48,140);
+    FRun Run;
+    const TArray<FTravel> ChoicesHere={
+        {ETravel::Summon,43020,42,TEXT("Town Network Portal Gem"),Town,0x70145,42852,102.},
+        {ETravel::Direct,49563,43,TEXT("Facility Hub Portal Gem"),Hub,0x8a020212,0,60.},
+        {ETravel::Spell,48,0,TEXT("Primary Portal Recall"),Goal,0,0,54.}
+    };
+    auto Path=Plan(Caul,Goal,Run,275,ChoicesHere);
+    TestTrue(TEXT("Direct spell wins"),Path.Num()==2&&Run.Travel.Key==48);
+    Run.Tried.Add(48);
+    Path=Plan(Caul,Goal,Run,275,ChoicesHere);
+    TestTrue(TEXT("Network gem reaches Silyun"),Path.Num()==3&&Run.Travel.Key==43020&&Path[1].Name==TEXT("Portal to Silyun"));
+    Path=Plan(Goal+FVector2D(.03,0),Goal,Run,275,ChoicesHere);
+    TestTrue(TEXT("Walk when closer"),Path.Num()==1&&Run.Travel.Kind==ETravel::None);
+    const auto Blackmire=Map(0xbb64,76.086,49.2145);
+    Plan(Hub,Blackmire,Run,275);
+    TestTrue(TEXT("No use of a restricted exit without the flag"),Run.PortalWCID!=42151);
+    Run.Access.Add(TEXT("fachubblackmireportal_flag"));
+    Plan(Hub,Blackmire,Run,275);
+    TestTrue(TEXT("Verified access opens the exit"),Run.PortalWCID==42151&&Run.PortalCell==0x8a020196);
+    Plan(Hub,Blackmire,Run,44);
+    TestTrue(TEXT("Access cannot bypass level requirements"),Run.PortalWCID!=42151);
+    Run.NetworkCell=int32(0x8a020212u);Run.Walk=Map(0x8a02,60,-80);
+    FJsonObject Profile;Configure(Catalog()[0],Run,Profile,0,true);
+    const auto Row=Profile.GetArrayField(TEXT("route"))[0]->AsObject();
+    TestEqual(TEXT("Preserve the hub landblock in Lua"),Row->GetNumberField(TEXT("cell")),double(0x8a020212u));
+    TestTrue(TEXT("Facility Hub uses its own local axes"),FMath::IsNearlyEqual(Row->GetNumberField(TEXT("x")),60.)&&
+        FMath::IsNearlyEqual(Row->GetNumberField(TEXT("y")),-80.));
+    FString Directory=TEXT("C:/Turbine/Asheron's Call");
+    FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
+    if(!FPaths::FileExists(Directory/TEXT("client_cell_1.dat")))return true;
+    auto* Dat=NewObject<UACEDatSubsystem>(NewObject<UGameInstance>());
+    if(!TestTrue(TEXT("Read retail hub geometry"),Dat->LoadDatDirectory(Directory)))return false;
+    for(const auto& Q:Catalog())if(Q.ContractId)
+    {
+        const auto* Info=Dat->GetContractInfo(Q.ContractId);
+        if(!TestNotNull(*Q.Name,Info))continue;
+        TestTrue(*Q.Name,!Info->Name.IsEmpty()&&Q.DisplayName().StartsWith(Info->Name.TrimStartAndEnd()));
+        if(Q.Required&&!Q.Counter.IsEmpty())TestTrue(*Q.Name,Q.Flag.Equals(Info->QuestFlagRepeatTime,ESearchCase::IgnoreCase));
+    }
+    if(FParse::Param(FCommandLine::Get(),TEXT("AutoQuestAudit")))
+    {
+        FString Rows;
+        for(uint32 Id=1;Id<1024;++Id)
+            if(const auto* Info=Dat->GetContractInfo(Id))
+                Rows+=FString::Printf(TEXT("%u\t%s\t%s\t%s\t%s\t%08X\t%08X\n"),Id,*Info->Name,*Info->NameNPCStart,
+                    *Info->NameNPCEnd,*Info->QuestFlagRepeatTime,Info->CellNPCStart,Info->CellQuestArea);
+        TestTrue(TEXT("Save retail contract names"),FFileHelper::SaveStringToFile(Rows,
+            *(FPaths::ProjectSavedDir()/TEXT("AutoQuestContracts.tsv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM));
+    }
+    TArray<FVector> Points;
+    for(const FVector From:{FVector(70,-80,.006),FVector(65.22,-84.52,.006)})
+    {
+        if(!TestTrue(TEXT("Silyun from the gem drop and the blocked corner"),
+            ACEDungeonPath::Find(Dat,0x70145,From,0x7012b,{53.6,-160},Points)))continue;
+        FVector Prior=From;
+        int Crossings=0;
+        for(const auto P:Points)
+        {
+            AddInfo(TEXT("Silyun floor point ")+P.ToString());
+            TestTrue(TEXT("Stay above the lower gallery"),FMath::Abs(P.Z)<.05);
+            for(double Y:{-85.,-95.})if(Prior.Y>Y&&P.Y<=Y)
+            {
+                const double X=FMath::Lerp(Prior.X,P.X,(Y-Prior.Y)/(P.Y-Prior.Y));
+                TestTrue(TEXT("Centered in the 3.4 metre gallery opening"),FMath::Abs(X-70.)<=.5);
+                ++Crossings;
+            }
+            if(Prior.X>55.&&P.X<=55.)
+            {
+                const double Y=FMath::Lerp(Prior.Y,P.Y,(55.-Prior.X)/(P.X-Prior.X));
+                TestTrue(TEXT("Approach through Silyun alcove door"),FMath::Abs(Y+160.)<=.5);
+                ++Crossings;
+            }
+            Prior=P;
+        }
+        TestEqual(TEXT("Cross both archways and the alcove threshold"),Crossings,3);
+    }
+    TestFalse(TEXT("Never connect across landblocks"),ACEDungeonPath::Find(Dat,0x70145,{70,-80,0},0x8a020212,{60,-90},Points));
+    TArray<FString> Lines;
+    const auto Module=IPluginManager::Get().FindPlugin(TEXT("ACEClient"));
+    const FString Root=Module->GetBaseDir()/TEXT("ClientMods/autoquest");
+    FFileHelper::LoadFileToStringArray(Lines,*(Root/TEXT("portals.tsv")));
+    int TownCount=0;
+    const double Started=FPlatformTime::Seconds();
+    for(const auto& Line:Lines)
+    {
+        TArray<FString> Fields;Line.ParseIntoArray(Fields,TEXT("\t"));
+        if(Fields.Num()!=9)continue;
+        const uint32 Cell=uint32(FCString::Atoi64(*Fields[8]));
+        if((Cell>>16)!=7)continue;
+        const FVector2D At((FCString::Atod(*Fields[4])+101.95)*240.,(FCString::Atod(*Fields[5])+101.95)*240.-7*192.);
+        if(!TestTrue(*Fields[1],ACEDungeonPath::Find(Dat,0x70145,{70,-80,0},Cell,At,Points)))continue;
+        ++TownCount;
+        FVector Last(70,-80,0);
+        for(const auto& P:Points)
+        {
+            TestTrue(TEXT("Clear the central fountain"),FMath::PointDistToSegmentSquared(FVector(70,-70,0),Last,P)>4.);
+            Last=P;
+        }
+    }
+    TestEqual(TEXT("Town Network portal approaches"),TownCount,47);
+    Lines.Reset();
+    FFileHelper::LoadFileToStringArray(Lines,*(Root/TEXT("travel.tsv")));
+    int32 Count=0;
+    for(const auto& Line:Lines)
+    {
+        TArray<FString> Fields;Line.ParseIntoArray(Fields,TEXT("\t"));
+        if(Fields.Num()!=13||Fields[0]!=TEXT("exit"))continue;
+        const uint32 Cell=uint32(FCString::Atoi64(*Fields[6]));
+        if((Cell>>16)!=0x8a02)continue;
+        const FVector2D At(FCString::Atod(*Fields[7]),FCString::Atod(*Fields[8]));
+        FACEDatEnvCell Arrival;
+        if(!Dat->LoadEnvCell(0x8a020212,Arrival))return false;
+        if(TestTrue(*Fields[2],ACEDungeonPath::Find(Dat,0x8a020212,{58.6391,-89.9231,Arrival.Origin.Z},Cell,At,Points)))++Count;
+    }
+    TestEqual(TEXT("Facility Hub exits reachable on actual floors"),Count,38);
+    FACEDatEnvCell Landing;
+    if(!Dat->LoadEnvCell(0x8a020212,Landing))return false;
+    int32 Wardens=0,Sites=0;
+    TSet<uint32> Tested;
+    for(const auto& Q:Catalog())
+    {
+        if(Q.HubCell)
+        {
+            const FVector2D Local=(Q.Meeting-Map(0x8a02,0,0))*240.;
+            if(TestTrue(*Q.Name,ACEDungeonPath::Find(Dat,0x8a020212,{58.6391,-89.9231,Landing.Origin.Z},Q.HubCell,Local,Points)))++Wardens;
+        }
+    }
+    TestEqual(TEXT("All Warden approaches"),Wardens,22);
+    for(const auto& Site:CollectionSites())
+    {
+        if(!Site.Portal)continue;
+        const auto Label=FString::Printf(TEXT("%s - %u"),Site.Entrance,Site.Item);
+        TestTrue(*Label,Site.Contains(Site.EntryCell)&&!Site.Contains(0x8a020212));
+        if(TestTrue(*Label,ACEDungeonPath::Find(Dat,Site.EntryCell,Site.Arrival,Site.Cell,FVector2D(Site.Point),Points,true)))++Sites;
+        if(!Site.Circuit.IsEmpty())for(int32 Leg=0;Leg<=Site.Circuit.Num();++Leg)
+        {
+            const auto From=Site.Stop(Leg),To=Site.Stop(Leg+1);
+            TestTrue(*FString::Printf(TEXT("%s patrol %d"),*Label,Leg),
+                ACEDungeonPath::Find(Dat,From.Cell,From.Point,To.Cell,FVector2D(To.Point),Points,true));
+        }
+    }
+    auto Chain=[&](std::initializer_list<uint32> Items)
+    {
+        const FCollectionSite* Previous=nullptr;
+        for(const uint32 Item:Items)
+        {
+            const auto* Next=CollectionSite(Item);
+            if(!TestNotNull(TEXT("Acquisition stage mapped"),Next))return;
+            if(Previous)
+                TestTrue(*FString::Printf(TEXT("Collection route %u to %u"),Previous->Item,Item),
+                    ACEDungeonPath::Find(Dat,Previous->Cell,Previous->Point,Next->Cell,FVector2D(Next->Point),Points,true));
+            Previous=Next;
+        }
+    };
+    Chain({28120,28103});
+    Chain({28121,28122,28102});
+    Chain({28123,28124,28125,28126,28100});
+    Chain({28127,28128,28129});
+    Chain({30496,30497,30498,30494,30495,5186,30493,5190});
+    Chain({30488,30489,30487,30486});
+    Chain({70025,31368,70026,70027,70028});
+    Chain({1265,1267,1266,1268,1264,38046});
+    Chain({1267,38047});
+    Chain({4793,4797});
+    Chain({1538,1537,7886});
+    Chain({1248,42121});
+    Chain({11738,11835,11813});
+    Chain({11738,11838,11833});
+    Chain({11835,11833});
+    Chain({11838,11813});
+    for(uint32 Block:{0x1f4u,0x112u,0x2a6u,0x2a7u,0x2a8u})for(uint32 Item:{9043u,9044u,9045u})
+    {
+        const auto& Site=*CollectionSite(Item);
+        const uint32 Origin=Block<<16;
+        const uint32 Boss=Origin|uint16(Site.Cell);
+        const uint32 Exit=Origin|(Item==9044?0x10e:(Item==9045?0x145:0x17b));
+        const FVector2D XY=Item==9044?FVector2D(40,-170):(Item==9045?FVector2D(180,-40):FVector2D(320,-170));
+        TestTrue(*FString::Printf(TEXT("Trial %x to crystal %u"),Block,Item),
+            ACEDungeonPath::Find(Dat,Origin|0x2d2,Site.Arrival,Boss,FVector2D(Site.Point),Points,true));
+        TestTrue(*FString::Printf(TEXT("Trial %x from crystal %u"),Block,Item),
+            ACEDungeonPath::Find(Dat,Boss,Site.Point,Exit,XY,Points,true));
+    }
+    Dat->GetOrBuildLandblockMesh(0xbc110000);
+    const auto& Slip=*CollectionSite(9063);
+    if(TestTrue(TEXT("Lyceum arrival to Slip of Paper"),ACEDungeonPath::Approach(Dat,0xbc110014,
+        {49,73,240},FVector2D(Slip.Point),Slip.Point.Z,Points)&&!Points.IsEmpty()))
+    {
+        const auto Upstairs=Points.Last();
+        TestTrue(TEXT("Return downstairs to Eaushi"),ACEDungeonPath::Approach(Dat,Slip.Cell,Upstairs,{68.9851,80.1956},240.,Points));
+    }
+    Dat->GetOrBuildLandblockMesh(0x177b0000);
+    TestTrue(TEXT("Humming Crystal arrival"),ACEDungeonPath::Approach(Dat,0x177b0040,{180,187,560},{180,179.749},560.,Points));
+    TestTrue(TEXT("Humming Crystal to Exit Portal"),ACEDungeonPath::Approach(Dat,0x177b0040,{180,182,560},{189.244,170.735},560.,Points));
+    auto CheckApproach=[&](uint32 Id,uint32 Cell,FVector Point)
+    {
+        const auto* Ground=Dat->GetOrBuildLandblockMesh(Cell&0xffff0000);
+        bool Found=false;
+        for(double Radius:{40.,24.,60.})for(int Side:{1,-1})for(bool East:{true,false})
+        {
+            const FVector2D From=FVector2D(Point)+(East?FVector2D(Radius*Side,0):FVector2D(0,Radius*Side));
+            float Z=0;
+            if(!Found&&Ground&&FACELandblockMeshBuilder::SampleHeightAc(*Ground,From.X,From.Y,Z))
+                Found=ACEDungeonPath::Approach(Dat,(Cell&0xffff0000)|1,FVector(From,Z),FVector2D(Point),Point.Z,Points,false,nullptr,{},Cell);
+        }
+        TestTrue(*FString::Printf(TEXT("Building approach %u"),Id),Found);
+    };
+    CheckApproach(4923,0xe33e0100,{122,64.672,172.805});
+    CheckApproach(2066,0xd9540000,{76.9695,118.695,20.005});
+    CheckApproach(2068,0xa9b30000,{5.44567,29.4682,94.005});
+    CheckApproach(28096,0xb9610000,{48.5137,22.3314,5.905});
+    CheckApproach(28073,0xb95f000a,{35.9705,38.66,7.32125});
+    CheckApproach(31365,0x88bf0036,{160.286,131.702,90.005});
+    for(const uint32 Id:{1439u,1533u,22134u,22135u,22136u,6879u,6880u,2193u})
+    {
+        const auto& Object=*CollectionSite(Id);
+        CheckApproach(Id,Object.Cell,Object.Point);
+    }
+    CheckApproach(3926,0x11340000,{66.2035,80.434,42.005});
+    CheckApproach(8403,0x8588010f,{39.194,139.596,85.205});
+    CheckApproach(28094,0xb470014f,{124.32,90.0065,42.005});
+    CheckApproach(28265,0xba610100,{75.8117,131.897,-.44});
+    CheckApproach(33985,0x12450100,{92.8098,173.87,-5.263});
+    CheckApproach(3918,0x90580120,{111.103,139.002,5.205});
+    CheckApproach(3924,0xda3b010f,{104.606,88.639,6.805});
+    CheckApproach(5127,0xe23b0100,{155.956,139.378,76.805});
+    CheckApproach(5195,0xda550177,{134.126,111.581,20.005});
+    CheckApproach(5693,0xba9f0104,{42.4784,180.007,56.005});
+    CheckApproach(5695,0x7f900112,{100.788,153.96,147.205});
+    CheckApproach(6409,0xdd340100,{153.964,102.008,134.879});
+    CheckApproach(6415,0xba600100,{130.736,175.073,-0.266});
+    CheckApproach(6770,0xad7d011e,{34.0856,89.6832,55.205});
+    CheckApproach(7240,0xbc9f011c,{150.264,14.286,35.005});
+    CheckApproach(8403,0x8588010f,{39.194,139.596,85.205});
+    CheckApproach(8654,0xbdd2010d,{156.552,69.0686,186.005});
+    CheckApproach(9226,0x856e010f,{159.03,153.85,9.705});
+    CheckApproach(9227,0x856e010f,{158.985,157.607,9.705});
+    CheckApproach(12127,0xc07f0102,{31.1085,150.694,47.205});
+    CheckApproach(12204,0x8588010f,{39.8493,136.848,85.205});
+    CheckApproach(15774,0xdc3a0100,{83.4148,187.428,6.805});
+    CheckApproach(15776,0x69d50101,{180.212,188.688,197.205});
+    CheckApproach(23336,0xaab50100,{2.4279,33.2866,29.4978});
+    CheckApproach(29229,0x132c0102,{39.6756,160.974,9.205});
+    CheckApproach(30479,0xa9b40169,{108.557,45.203,94.005});
+    CheckApproach(31374,0x89bd0100,{15.5763,116.117,118.737});
+    CheckApproach(32714,0x4198011d,{152.124,81.9055,140.07});
+    CheckApproach(32842,0x25810149,{163.924,68.9318,220.005});
+    CheckApproach(33966,0x64d50107,{84.8583,111.03,78.005});
+    CheckApproach(33968,0xda3b0116,{110.636,77.923,6.805});
+    CheckApproach(4794,0xc8880102,{41.499,180.1,34.005});
+    CheckApproach(4795,0xc88c014a,{16.6925,147.142,22.005});
+    CheckApproach(4796,0xcc8c010a,{40.6375,36.9174,29.005});
+    CheckApproach(5120,0xe542010d,{106.551,18.515,56.805});
+    CheckApproach(5121,0xe53e0103,{83.112,5.9495,120.005});
+    CheckApproach(5152,0x90580130,{54.5396,54.4963,0.005});
+    CheckApproach(5154,0x905c0100,{84.8786,61.4641,27.705});
+    CheckApproach(5177,0x80640100,{152.281,158.103,27.705});
+    CheckApproach(5179,0x7d64013e,{85.6987,66.45,12.005});
+    CheckApproach(5180,0x7d680103,{130.769,33.2556,9.705});
+    CheckApproach(22818,0xa9ac0105,{37.0194,14.6406,78.005});
+    CheckApproach(38045,0xda550192,{81.415,63.2578,20.045});
+    CheckApproach(16892,0x7f90011e,{106.917,163.318,147.205});
+    CheckApproach(19354,0x934b0102,{35.0927,84.9939,16.005});
+    CheckApproach(19715,0x11340149,{103.085,86.0657,36.805});
+    CheckApproach(19716,0x49b6012c,{40.6881,143.202,234.805});
+    CheckApproach(19717,0x7d640150,{59.9385,97.8042,6.805});
+    CheckApproach(19718,0x80900138,{28.4348,127.176,118.805});
+    CheckApproach(5197,0xd8530100,{79.454,186.352,36.41});
+    CheckApproach(5366,0x7d64013e,{89.9014,62.067,12.005});
+    CheckApproach(33935,0xb0ab010c,{112.602,80.3107,61.005});
+    CheckApproach(33936,0xb0ab010c,{108.022,86.3692,61.005});
+    CheckApproach(33937,0xb0ab0104,{118.563,84.5189,58.005});
+    CheckApproach(33938,0xb0ab0108,{116.858,76.3493,54.955});
+    CheckApproach(33939,0xb0ab0100,{108.646,87.2406,58.005});
+    {
+        const auto* Ground=Dat->GetOrBuildLandblockMesh(0x482f0000);
+        float Height=0;
+        if(!Ground||!FACELandblockMeshBuilder::SampleHeightAc(*Ground,60,70,Height))return false;
+        const FVector CryptStart(60,70,Height);
+        const FVector Rat(43.6656,69.3605,-20.788);
+        const FVector Chest(36,70,-10.4);
+        TestTrue(TEXT("Walk to the crypt from Kousu Temo"),ACEDungeonPath::Approach(Dat,0x482f001a,
+            {94.1891,26.8929,4.005},FVector2D(Chest),Chest.Z,Points,false,nullptr,{},0x482f0111)&&!Points.IsEmpty());
+        TestTrue(TEXT("Reach chest landing from surface"),ACEDungeonPath::Approach(Dat,0x482f0013,CryptStart,
+            FVector2D(Chest),Chest.Z,Points,false,nullptr,{},0x482f0111)&&!Points.IsEmpty());
+        const auto CryptLanding=Points.IsEmpty()?Chest:Points.Last();
+        TestTrue(TEXT("Downstairs to the key carrier"),ACEDungeonPath::Approach(Dat,0x482f0111,CryptLanding,
+            FVector2D(Rat),Rat.Z,Points,false,nullptr,{},0x482f011f));
+        TestTrue(TEXT("Blight Rat to chest"),ACEDungeonPath::Approach(Dat,0x482f011f,Rat,
+            FVector2D(Chest),Chest.Z,Points,false,nullptr,{},0x482f0111)&&!Points.IsEmpty());
+        const auto Departure=Points.IsEmpty()?Chest:Points.Last();
+        TestTrue(TEXT("Exit crypt and reach Kousu Temo"),ACEDungeonPath::Approach(Dat,0x482f0111,Departure,
+            {94.1891,26.8929},4.005,Points,false,nullptr,{},0x482f001a)&&!Points.IsEmpty());
+    }
+    CheckApproach(37605,0x482f0111,{36,70,-10.4});
+    CheckApproach(37600,0x11340111,{137.373,82.534,42.005});
+    TestEqual(TEXT("Dungeon collections"),Sites,150);
+    AddInfo(FString::Printf(TEXT("%d dungeon path searches in %.1f ms"),TownCount+Count+Wardens+Sites,(FPlatformTime::Seconds()-Started)*1000.));
+    const auto* Tower=Catalog().FindByPredicate([](const FQuest& Q){return !Q.Gates.IsEmpty();});
+    if(!TestNotNull(TEXT("Decrepit Tower puzzle"),Tower))return false;
+    FVector Location(140,-50,.006);
+    uint32 CellId=0x644a03ab;
+    const uint32 ExpectedGates[]={0x66,0x116,0x61,0x69,0x5a,0x5e,0x6c,0x56,0x1a,0x1e,0xf,0x11,0xb,0xa,0,0x33,0x40,0x41};
+    TestEqual(TEXT("All four puzzle areas"),Tower->Gates.Num(),18);
+    int Gate=0;
+    for(const auto& Step:Tower->Gates)
+    {
+        if(Gate>=18)break;
+        TestEqual(Step.Name,Step.GateId,0x7644a000u+ExpectedGates[Gate++]);
+        TMap<int32,FACEWorldObject> World;
+        auto& Door=World.Add(Step.GateId);
+        Door.WeenieClassId=Step.GateClass;
+        Door.Position.CellId=Step.Cell;
+        Door.ObjectDescriptionFlags=ACEObjectDescFlag::Door;
+        TestTrue(TEXT("Receipt alone never advances a lever"),GateState(Step,World)==EGateState::Closed);
+        Door.PhysicsState=ACEPhysicsState::Ethereal;
+        TestTrue(TEXT("Await the linked opening"),GateState(Step,World)==EGateState::Open);
+        ++Door.WeenieClassId;
+        TestTrue(TEXT("Refuse a different instance type"),GateState(Step,World)==EGateState::Mismatch);
+    }
+    const int32 TowerIndex=int32(Tower-Catalog().GetData());
+    FACEAutoQuestState Puzzle;
+    Puzzle.Running=true;Puzzle.Run.Index=TowerIndex;Puzzle.Run.Phase=EPhase::Hunt;
+    auto& Steps=Puzzle.Run.Sequence;
+    Steps.Plan(TowerIndex,0,{},0);
+    int32 Contacts=0,Switches=0,Collected=0,Jumps=0;
+    TestNotNull(TEXT("Tower terrain"),Dat->GetOrBuildLandblockMesh(0x709d0000));
+    TestTrue(TEXT("Approach the hollow tower from the stairs"),
+        ACEDungeonPath::Approach(Dat,0x709d000c,{36,85,228},{38.5,36},253.2,Points,false,nullptr,{},0x709d000a));
+    for(int32 I=1;I<Points.Num();++I)if(ACEDungeonPath::JumpEdge(0x709d000c,Points[I-1],Points[I]))++Jumps;
+    TestTrue(TEXT("Roof requires a surveyed jump"),Jumps>0);
+    Jumps=0;
+    while(const auto* Step=Steps.Current())
+    {
+        const auto Site=ACEAutoQuest::Tower::Site(*Tower,*Step);
+        if(Step->Kind==ETask::Gate)TestEqual(TEXT("Mechanism order"),int32(Step->Target),Switches++);
+        if(Step->Kind==ETask::Collect)++Collected;
+        if(Step->Contact)
+        {
+            TestTrue(TEXT("Dialogue order"),Step->Contact==&Tower->Contacts[Contacts++]);
+            Steps.Pending=1;Puzzle.Run.Speaker=10;
+            Puzzle.Observe(Step->Contact->Reply,TEXT("Other"),ACEChatMessageType::Tell,2);
+            TestFalse(TEXT("Ignore unrelated speakers"),Steps.Confirmed);
+            Puzzle.Observe(Step->Contact->Reply,Step->Contact->Name,ACEChatMessageType::Tell,3);
+            TestTrue(TEXT("Wait for the actual NPC reply"),Steps.Confirmed&&!Puzzle.Run.Reward);
+        }
+        if(Site.Portal&&Step->Kind!=ETask::Approach)
+        {
+            const FString Leg=FString::Printf(TEXT("Tower step %d to %08X"),Steps.Cursor,Site.Cell);
+            if(!TestTrue(*Leg,ACEDungeonPath::Find(Dat,CellId,Location,Site.Cell,FVector2D(Site.Point),Points,true)))return false;
+            for(int32 I=1;I<Points.Num();++I)if(ACEDungeonPath::JumpEdge(CellId,Points[I-1],Points[I]))++Jumps;
+            if(!Points.IsEmpty())Location=Points.Last();
+            CellId=Site.Cell;
+            TestTrue(*Leg,FVector2D::Distance(FVector2D(Location),FVector2D(Site.Point))<2.5&&FMath::Abs(Location.Z-Site.Point.Z)<1.5);
+        }
+        Steps.Advance();
+    }
+    TestEqual(TEXT("Doors and plate"),Switches,18);
+    TestEqual(TEXT("Crest, journals and tassels"),Collected,6);
+    TestEqual(TEXT("Introduction, key and four preliminary rewards"),Contacts,6);
+    TestTrue(TEXT("Tower broken stair crossings"),Jumps>=4);
+    Steps.Plan(TowerIndex,0,{{25972,1}},0x644a03ab);
+    TestTrue(TEXT("Start with a key"),Steps.Current()&&Steps.Current()->Kind==ETask::Gate);
+    Steps.Plan(TowerIndex,0,{{25980,1},{25979,1},{25960,1},{25958,1},{25959,1}},0);
+    TestEqual(TEXT("No second trip with complete inventory"),Steps.Steps.Num(),4);
+    if(!TestTrue(TEXT("Returns to Ufet"),Steps.Current()&&Steps.Current()->Target==11810))return false;
+    Puzzle.Run.Phase=EPhase::Return;Puzzle.Run.Speaker=10;
+    Puzzle.Observe(Tower->Reward,Tower->Contact,ACEChatMessageType::Tell,4);
+    TestFalse(TEXT("No credit before hand-in"),Puzzle.Run.Reward);
+    Puzzle.Run.Phase=EPhase::Confirm;Puzzle.Run.Sent=4;
+    Puzzle.Observe(Tower->Reward,Tower->Contact,ACEChatMessageType::Tell,5);
+    TestTrue(TEXT("Final journal response"),Puzzle.Run.Reward);
+    if(!TestTrue(TEXT("Cliff terrain loaded"),Dat->GetOrBuildLandblockMesh(0x28ef0000)!=nullptr))return false;
+    const FVector Corner(71.263,71.678,31.463);
+    for(const auto Destination:{FVector2D(108,60),FVector2D(18,52)})
+    {
+        if(!TestTrue(TEXT("Escape the live mountain corner"),ACEDungeonPath::Approach(Dat,0x28ef0013,Corner,Destination,{},Points,true)&&!Points.IsEmpty()))continue;
+        for(const auto& P:Points)AddInfo(TEXT("Mountain detour ")+P.ToString());
+        TestTrue(TEXT("Route makes progress beyond the lip"),FVector2D::Distance(FVector2D(Points.Last()),Destination)<10.);
+    }
+    // Both endpoints of the live 26F0 oscillation must converge on the
+    // same search area across multiple local path requests.
+    for(uint32 X=0x25;X<=0x27;++X)for(uint32 Y=0xef;Y<=0xf1;++Y)
+        if(!TestTrue(TEXT("Ice terrain loaded"),Dat->GetOrBuildLandblockMesh((X<<24)|(Y<<16))!=nullptr))return false;
+    for(FVector At:{FVector(93.702,152.022,21.544),FVector(45.830,151.998,4.374)})
+    {
+        const FVector2D IceGoal(72,72);
+        for(int I=0;I<5&&FVector2D::Distance(FVector2D(At),IceGoal)>28.;++I)
+        {
+            const auto Aim=FVector2D(At)+(IceGoal-FVector2D(At)).GetClampedToMaxSize(72.);
+            if(!TestTrue(TEXT("Walk the 26F0 ice pass"),ACEDungeonPath::Approach(Dat,0x26f0001f,At,Aim,{},Points,true,nullptr,IceGoal)&&!Points.IsEmpty()))break;
+            At=Points.Last();
+            AddInfo(TEXT("Ice traverse ")+At.ToString());
+        }
+        TestTrue(TEXT("Reach the search radius instead of reversing across the ice"),FVector2D::Distance(FVector2D(At),IceGoal)<=28.);
+    }
+    // Recorded stationary samples on opposite sides of the northern ridge.
+    for(uint32 X=0x26;X<=0x28;++X)for(uint32 Y=0xf3;Y<=0xf6;++Y)
+        if(!TestTrue(TEXT("Ridge terrain loaded"),Dat->GetOrBuildLandblockMesh((X<<24)|(Y<<16))!=nullptr))return false;
+    // Live 27F4 lake crossing. An unwaded sample used to reject every goal.
+    for(double Z:{.007,-.9,4.})
+    {
+        const bool Walk=ACEDungeonPath::Approach(Dat,0x27f40032,FVector(159.921,47.063,Z),
+            FVector2D(96,47),{},Points,true)&&!Points.IsEmpty();
+        TestEqual(TEXT("Accept surface and wading heights only"),Walk,Z<1.);
+    }
+    for(bool Upper:{true,false})
+    {
+        const uint32 Start=Upper?0x27f50031:0x27f40017;
+        const FVector From=Upper?FVector(152.763,2.158,54.329):FVector(55.695,152.086,20.890);
+        const FVector2D RidgeGoal=Upper?FVector2D(84,-84):FVector2D(84,108);
+        const FVector2D Aim=FVector2D(From)+(RidgeGoal-FVector2D(From)).GetClampedToMaxSize(72.);
+        bool Loading=false;
+        TestTrue(Upper?TEXT("Leave the upper ridge via a reachable pass"):TEXT("Leave the lower slope without a retry"),
+            ACEDungeonPath::Approach(Dat,Start,From,Aim,{},Points,true,&Loading)&&!Loading&&
+            !Points.IsEmpty()&&FVector::Distance(Points.Last(),From)>4.);
+    }
+    if(!TestTrue(TEXT("Silyun terrain loaded"),Dat->GetOrBuildLandblockMesh(0x27ec0000)!=nullptr))return false;
+    const FVector Stuck(36.82,135.68,80.005);
+    for(bool Inside:{false,true})
+    {
+        const FVector2D Target=Inside?FVector2D(41.03,138.76):FVector2D(48.34,139.6);
+        if(!TestTrue(Inside?TEXT("Reach chef through doorway"):TEXT("Reach Enzo around the house"),
+            ACEDungeonPath::Approach(Dat,0x27ec000e,Stuck,Target,80.,Points)))continue;
+        FVector Last=Stuck;
+        bool Entered=false;
+        for(const auto P:Points)
+        {
+            AddInfo(TEXT("Silyun approach ")+P.ToString());
+            if(Last.Y<134.8&&P.Y>=134.8)
+            {
+                const double X=FMath::Lerp(Last.X,P.X,(134.8-Last.Y)/(P.Y-Last.Y));
+                if(FMath::Abs(X-40.4)<.5)Entered=true;
+            }
+            TestTrue(TEXT("Never walk through the west wall"),FMath::PointDistToSegmentSquared(FVector(37.6,136,80),Last,P)>.1);
+            Last=P;
+        }
+        TestEqual(TEXT("Enter only for an indoor target"),Entered,Inside);
+        TestTrue(TEXT("Reach the NPC"),FVector2D::Distance(Target,FVector2D(Last))<1.6);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestRouteTest,"ACE.Plugins.AutoQuest.PortalRoutes",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestRouteTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    const FVector2D Yaraq(-2.2,-21.1);
+    FRun Run;
+    for(const auto& Q:Catalog())
+    {
+        if(!Q.Gates.IsEmpty())continue;
+        auto Here=Q.StartArea.IsEmpty()?Yaraq:Q.Meeting;
+        TArray<FVector2D> Stops;
+        if(!Q.Patrol.IsEmpty())
+        {
+            if(!Q.TrophyHunt())Stops.Add(Q.Meeting);
+            Stops.Add(Q.Patrol[0]);
+        }
+        Stops.Add(Q.Meeting);
+        for(const auto& Target:Stops)
+        {
+            auto Route=Plan(Here,Target,Run,275);
+            if(!TestTrue(*FString::Printf(TEXT("Route for %s to %s"),*Q.Name,*Target.ToString()),!Route.IsEmpty()))continue;
+            TestTrue(TEXT("Final step must be a walking arrival"),Route.Last().Coordinates==Target&&!Route.Last().TravelExit);
+            if(Route.Num()>1)TestTrue(TEXT("Portal has known class and exit"),Run.PortalWCID!=0&&Route[0].TravelExit.IsSet());
+            const auto Row=Point(Target,45.);
+            const uint32 Cell=uint32(Row->GetNumberField(TEXT("cell")));
+            TestTrue(TEXT("World, map and UCM agree"),Map(Cell>>16,Row->GetNumberField(TEXT("x")),Row->GetNumberField(TEXT("y"))).Equals(Target,1.e-6));
+            Here=Target;
+        }
+    }
+    const FVector2D Aun(-75.30,45.10);
+    const auto Initial=Plan(Yaraq,Aun,Run,275);
+    if(TestTrue(TEXT("Town Network connects Yaraq and the Aun hunt"),Initial.Num()>=3))
+    {
+        TestEqual(TEXT("Nearest entrance"),Initial[0].Name,FString(TEXT("Portal to Town Network")));
+        auto Inside=Plan(Initial[0].TravelExit.GetValue(),Aun,Run,275);
+        TestEqual(TEXT("Closer Facility Hub route for high-level hunters"),Run.PortalWCID,42851u);
+        if(TestTrue(TEXT("Route includes two galleries"),Inside.Num()==3))
+            TestEqual(TEXT("Exit near the hunt"),Inside[1].Name,FString(TEXT("An Olthoi Soldier Nest")));
+        Inside=Plan(Initial[0].TravelExit.GetValue(),Aun,Run,34);
+        TestTrue(TEXT("Below level 35 take the direct Timaru exit"),Inside.Num()>1&&Run.PortalWCID==43000);
+        Run.Avoid.Add(Initial[0].Coordinates.ToString());
+        auto Fallback=Plan(Yaraq,Aun,Run,275);
+        TestTrue(TEXT("A denied entrance is not retried"),Fallback.IsEmpty()||Fallback[0].Coordinates!=Initial[0].Coordinates);
+    }
+    const FVector2D Straight=WalkPoint(Yaraq,Yaraq+FVector2D(1,0),{});
+    TestTrue(TEXT("Bounded leg"),Straight.Equals(Yaraq+FVector2D(.3,0),1.e-6));
+    const FVector2D Detour=WalkPoint(Yaraq,Yaraq+FVector2D(1,0),{Yaraq+FVector2D(.12,0)});
+    TestTrue(TEXT("Avoid a hostile in the lane"),FMath::Abs(Detour.Y-Yaraq.Y)>.05&&Detour.X>Yaraq.X);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestPolicyTest,"ACE.Plugins.AutoQuest.UCMPolicy",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestPolicyTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    auto Read=[](const FString& Json)
+    {
+        TSharedPtr<FJsonObject> Result;
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Result);
+        return Result;
+    };
+    auto Saved=Read(TEXT(R"({"buffing":false,"auto_buffs":false,"combat":"off","navigation":false,"looting":false,"follow_name":"Leader","route":[],"vt_meta":[{"name":"Default"}],"states":[],"initial_state":"Missing","minimum_range":10,"ignore_monsters":["Aun Ralirea"]})"));
+    auto Profile=MakeShared<FJsonObject>(*Saved);
+    auto World=Read(TEXT(R"({"time":100,"health":100,"max_health":100,"stamina":100,"max_stamina":100,"mana":100,"max_mana":100,"busy":false,"ready":true,"nearest":0,"position":{"cell":2103705613,"x":25,"y":97,"z":12},"targets":[],"inventory":[],"enchantments":[],"spells":[]})"));
+    FString Source,Error;
+    FFileHelper::LoadFileToString(Source,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
+    FACEPluginVM VM;
+    if(!TestTrue(TEXT("Actual UCM loaded"),VM.Load(Source,Error)))return false;
+    FRun Run;Run.Revision=1;Run.Walk=Map(2103705613u>>16,39,97);
+    const auto& Q=*Catalog().FindByPredicate([](const FQuest& Entry){return Entry.NeedsFigurine();});
+    Configure(Q,Run,*Profile,12.,true);
+    TestFalse(TEXT("Existing follow and meta suppressed"),Profile->HasField(TEXT("follow_name"))||Profile->HasField(TEXT("vt_meta")));
+    TestTrue(TEXT("Saved profile left intact"),Saved->HasField(TEXT("vt_meta"))&&Saved->GetArrayField(TEXT("route")).IsEmpty()&&!Saved->GetBoolField(TEXT("navigation")));
+    TSharedPtr<FJsonObject> Intent;
+    if(!VM.Step(World,Profile,Intent,Error,true)||!Intent){AddError(TEXT("No UCM decision ")+Error);return false;}
+    FString Action,Status;Intent->TryGetStringField(TEXT("action"),Action);Intent->TryGetStringField(TEXT("status"),Status);
+    TestEqual(*FString::Printf(TEXT("UCM moves to quest waypoint (%s)"),*Status),Action,FString(TEXT("move")));
+    Run.Change(EPhase::Hunt,102.);
+    Configure(Q,Run,*Profile,12.,true);
+    TestTrue(TEXT("Hunt only keeps exact figurine"),Profile->GetBoolField(TEXT("looting"))&&Profile->GetArrayField(TEXT("loot_rules")).Num()==1&&
+        Profile->GetArrayField(TEXT("loot_rules"))[0]->AsObject()->GetStringField(TEXT("name"))==TEXT("Clay Figurine"));
+    World->SetNumberField(TEXT("time"),103.);
+    World->SetArrayField(TEXT("corpses"),{MakeShared<FJsonValueObject>(Read(TEXT(R"({"id":123,"name":"Corpse of Aun Ralirea","distance":2,"line_of_sight":true,"cell":2103705613,"x":27,"y":97,"z":12})")))});
+    if(!VM.Step(World,Profile,Intent,Error,true)||!Intent){AddError(TEXT("No loot decision ")+Error);return false;}
+    Action.Empty();Intent->TryGetStringField(TEXT("action"),Action);Intent->TryGetStringField(TEXT("status"),Status);
+    TestEqual(*FString::Printf(TEXT("UCM opens corpse (%s)"),*Status),Action,FString(TEXT("open_corpse")));
+    World->SetNumberField(TEXT("time"),104.);
+    World->SetNumberField(TEXT("container"),123);
+    World->SetBoolField(TEXT("container_is_corpse"),true);World->SetBoolField(TEXT("contents_ready"),true);
+    World->SetArrayField(TEXT("contents"),{
+        MakeShared<FJsonValueObject>(Read(TEXT(R"({"id":124,"name":"Clay Figurine Replica","type":8,"identified":true,"count":1})"))),
+        MakeShared<FJsonValueObject>(Read(TEXT(R"({"id":125,"name":"Clay Figurine","type":8,"identified":true,"count":1,"wcid":10960})")))});
+    if(!VM.Step(World,Profile,Intent,Error,true)||!Intent){AddError(TEXT("No item decision ")+Error);return false;}
+    Action.Empty();Intent->TryGetStringField(TEXT("action"),Action);Intent->TryGetStringField(TEXT("status"),Status);
+    TestEqual(*FString::Printf(TEXT("UCM takes the figurine (%s)"),*Status),Action,FString(TEXT("loot")));
+    TestEqual(TEXT("Exact item only"),Intent->GetNumberField(TEXT("item")),125.);
+    auto Fight=Read(TEXT(R"({"time":100,"health":100,"max_health":100,"stamina":100,"max_stamina":100,"mana":100,"max_mana":100,"player":1,"ready":true,"busy":false,"position":{"cell":2103705613,"x":25,"y":97,"z":12},"spells":[],"enchantments":[],"targets":[{"id":55,"name":"Rat","distance":1,"identified":true},{"id":56,"name":"Aun Ralirea","distance":1.5,"identified":true}],"inventory":[{"id":50,"wcid":50,"name":"Sword","type":1,"identified":true,"can_wield":true,"equipped":true,"damage":30,"damage_type":1}]})"));
+    FACEPluginVM Combat;
+    if(!Combat.Load(Source,Error)||!Combat.Step(Fight,Profile,Intent,Error,true)||!Intent){AddError(TEXT("No attack decision ")+Error);return false;}
+    Action.Empty();Intent->TryGetStringField(TEXT("action"),Action);Intent->TryGetStringField(TEXT("status"),Status);
+    TestEqual(*FString::Printf(TEXT("UCM initiates combat (%s)"),*Status),Action,FString(TEXT("attack")));
+    TestEqual(TEXT("Quest monster outranks closer rat"),Intent->GetNumberField(TEXT("target")),56.);
+    Run.Change(EPhase::Return,104.);
+    Configure(Q,Run,*Profile,12.,true);
+    TestFalse(TEXT("No looting during turn-in"),Profile->GetBoolField(TEXT("looting")));
+    return true;
+}
+#endif

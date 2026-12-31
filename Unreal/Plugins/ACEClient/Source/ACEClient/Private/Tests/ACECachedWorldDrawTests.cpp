@@ -383,6 +383,22 @@ bool FACEMobileShadowTest::RunTest(const FString&)
     // The first-person player hides body parts from the owner, but their actual
     // geometry must still cast shadows. HiddenInGame exercises the same hidden
     // shadow path without making this off-screen capture a player view.
+    // A lit body pixel can match the floor's RGB exactly. Compare depth before
+    // and after hiding the body so its own shading never counts as ground.
+    auto* DepthTarget=NewObject<UTextureRenderTarget2D>(ReceiverActor);
+    DepthTarget->InitCustomFormat(320,240,PF_FloatRGBA,true);
+    auto ReadDepth=[&]()
+    {
+        Capture->TextureTarget=DepthTarget;
+        Capture->CaptureSource=SCS_SceneDepth;
+        World->SendAllEndOfFrameUpdates(); Capture->CaptureScene(); FlushRenderingCommands();
+        TArray<FLinearColor> Depth;
+        DepthTarget->GameThread_GetRenderTargetResource()->ReadLinearColorPixels(Depth,FReadSurfaceDataFlags(RCM_MinMax));
+        Capture->TextureTarget=Target;
+        Capture->CaptureSource=SCS_FinalColorLDR;
+        return Depth;
+    };
+    const auto VisibleDepth=ReadDepth();
     Player->Appearance->SetPartsCastShadow(true,false);
     for(int32 I=0;I<Player->Appearance->GetPartCount();++I)
         if(auto* Part=Cast<UPrimitiveComponent>(Player->Appearance->GetPartMesh(I)))
@@ -390,19 +406,20 @@ bool FACEMobileShadowTest::RunTest(const FString&)
     const auto HiddenWith=Render(TEXT("Hidden-Body-Shadow-On.png"));
     Player->Appearance->SetPartsCastShadow(false,false);
     const auto HiddenWithout=Render(TEXT("Hidden-Body-Shadow-Off.png"));
-    int32 GroundShadow=0, PreservedShadow=0;
+    const auto HiddenDepth=ReadDepth();
+    if(!TestEqual(TEXT("Visible body depth capture"),VisibleDepth.Num(),320*240)
+        || !TestEqual(TEXT("Hidden body depth capture"),HiddenDepth.Num(),320*240)) return false;
+    const double ReceiverLimit=FVector::Distance(Eye,Center)+FVector(600,600,0).Size();
+    int32 GroundShadow=0, PreservedShadow=0, BodyPixels=0;
     for(int32 I=0;I<HiddenWith.Num();++I)
     {
-        // The unshadowed receiver is white. The dark, dithered sky can also
-        // differ by 13 red levels between captures without receiving a shadow.
-        // Exclude it and the character itself from the ground silhouette.
-        const bool Ground=FMath::Min3(HiddenWithout[I].R,HiddenWithout[I].G,HiddenWithout[I].B)>64
-            && FMath::Abs(int32(Without[I].R)-HiddenWithout[I].R)<5
-            && FMath::Abs(int32(Without[I].G)-HiddenWithout[I].G)<5
-            && FMath::Abs(int32(Without[I].B)-HiddenWithout[I].B)<5;
+        BodyPixels+=VisibleDepth[I].R<HiddenDepth[I].R;
+        const bool Ground=HiddenDepth[I].R>0.f && HiddenDepth[I].R<ReceiverLimit
+            && VisibleDepth[I].R==HiddenDepth[I].R;
         if(Ground && int32(Without[I].R)-With[I].R>12)
         { ++GroundShadow; PreservedShadow+=int32(HiddenWithout[I].R)-HiddenWith[I].R>12; }
     }
+    TestTrue(TEXT("Depth captures distinguish the body from the ground"),BodyPixels>0);
     AddInfo(FString::Printf(TEXT("Hidden body preserves %d of %d shadowed ground pixels"),PreservedShadow,GroundShadow));
     TestTrue(TEXT("Hiding the body preserves its full shadow silhouette"),GroundShadow>80 && PreservedShadow>=GroundShadow*.95f);
     return true;

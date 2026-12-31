@@ -537,9 +537,8 @@ namespace
 		UMaterial* CreateAceOverlayMaterial(const TCHAR* Name, EACEAceMaterialKind Kind, bool bDisableFog = false, bool bDisableDepthTest = false, bool bForceUvWrap = false, bool bEmissiveTimesOpacity = false, bool bTwoSided = true, bool bWorldLit = false, bool bOpacityTexAlphaOnly = false, bool bEmissiveTimesTexAlpha = false, bool bStaticVertexLighting = false, bool bExaminationLighting = false, bool bSurfaceShadow = false, bool bRetailSky = false, bool bRetailParticle = false, bool bBatchedOpacity = false)
 	{
 #if WITH_EDITORONLY_DATA
-		// PIE / SurfaceUnpack flush nulls the UPROPERTY but leaves the transient
-		// UMaterial. NewObject with the same name then fails → callers fall back
-		// (opaque day-dome → translucent × A=0 → black sky).
+		// PIE and SurfaceUnpack resets can leave a live parent in the transient
+		// package. Reuse it instead of rebuilding it under existing render proxies.
 		const bool bWorldObject = Kind == EACEAceMaterialKind::WorldObjectOpaque || Kind == EACEAceMaterialKind::WorldObjectMasked;
 		if (bWorldObject) Kind = Kind == EACEAceMaterialKind::WorldObjectOpaque ? EACEAceMaterialKind::Opaque : EACEAceMaterialKind::Masked;
 		const bool bLegionsGrass = Kind == EACEAceMaterialKind::LegionsGrass;
@@ -1460,11 +1459,12 @@ namespace
 			EditorOnly->WorldPositionOffset.Connect(0,Bend);
 		}
 		Mat->PreEditChange(nullptr);
-		Mat->UpdateCachedExpressionData();
 		Mat->PostEditChange();
 		ApplyMeshUsages(Mat);
 #if WITH_EDITOR
-		Mat->ForceRecompileForRendering();
+		// PostEditChange has already built the expression cache. Only request
+		// shaders here so render commands can keep reading that cache.
+		Mat->CacheShaders(EMaterialShaderPrecompileMode::Default);
 #endif
 		return Mat;
 #else
@@ -2578,7 +2578,7 @@ UMaterialInterface* UACEDatSubsystem::EnsureInvisibleCollisionMaterial()
 	Mat->CheckMaterialUsage(MATUSAGE_StaticMesh);
 	Mat->CheckMaterialUsage(MATUSAGE_InstancedStaticMeshes);
 #if WITH_EDITOR
-	Mat->ForceRecompileForRendering();
+	Mat->CacheShaders(EMaterialShaderPrecompileMode::Default);
 #endif
 	InvisibleCollisionMaterial = Mat;
 	UE_LOG(LogTemp, Log, TEXT("ACEDat: created invisible collision material (PhysicsBSP hulls stay off-screen)"));
@@ -2639,6 +2639,14 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceLandMaterialBase()
 	}
 
 #if WITH_EDITORONLY_DATA
+	// NewObject with the same outer and name reconstructs the previous material
+	// in place, even while its render proxy is reading cached texture defaults.
+	// Share only the immutable graph. Each world binds its own textures on MIDs.
+	if (UMaterial* Existing = FindObject<UMaterial>(GetTransientPackage(), Name))
+	{
+		LandMaterialBase = Existing;
+		return Existing;
+	}
 	// The aperture mask must run in the depth pass too. Clipping only BaseColor
 	// on an opaque material leaves invisible terrain depth occluding interiors.
 	UMaterial* Mat = NewObject<UMaterial>(GetTransientPackage(), Name, RF_Public | RF_Transient);
@@ -2877,19 +2885,16 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceLandMaterialBase()
 	UMaterialExpressionTextureObjectParameter* LookOutViews = NewObject<UMaterialExpressionTextureObjectParameter>(Mat);
     LookOutViews->ParameterName = TEXT("PortalViews");
     LookOutViews->SamplerType = SAMPLERTYPE_LinearColor;
-    if (!LandPortalViewTexture)
-    {
-        LandPortalViewTexture = UTexture2D::CreateTransient(FACEPortalViewMask::TextureWidth, 1, PF_A32B32G32R32F);
-        LandPortalViewTexture->SRGB = false;
-        LandPortalViewTexture->NeverStream = true;
-        LandPortalViewTexture->Filter = TF_Nearest;
-        auto& Mip = LandPortalViewTexture->GetPlatformData()->Mips[0];
-        void* Data = Mip.BulkData.Lock(LOCK_READ_WRITE);
-        FMemory::Memzero(Data, Mip.BulkData.GetBulkDataSize());
-        Mip.BulkData.Unlock();
-        LandPortalViewTexture->UpdateResource();
-    }
-    LookOutViews->Texture = LandPortalViewTexture;
+	// Mirror the zero-filled PortalViews default used by the cooker. The live
+	// mask is allocated by SetLandLookOutClip and must never be a graph default.
+	constexpr int32 Width = FACEPortalViewMask::TextureWidth;
+	const uint8 EmptyViews[Width * sizeof(FVector4f)] = {};
+	auto* DefaultViews = UTexture2D::CreateTransient(Width, 1, PF_A32B32G32R32F, NAME_None, EmptyViews);
+	DefaultViews->SRGB = false;
+	DefaultViews->NeverStream = true;
+	DefaultViews->Filter = TF_Nearest;
+	DefaultViews->UpdateResource();
+	LookOutViews->Texture = DefaultViews;
     UMaterialExpressionScalarParameter* LookOutViewCount = NewObject<UMaterialExpressionScalarParameter>(Mat);
     LookOutViewCount->ParameterName = TEXT("PortalViewCount");
     LookOutViewCount->DefaultValue = 0.f;
@@ -3046,7 +3051,7 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceLandMaterialBase()
 	Mat->CheckMaterialUsage(MATUSAGE_StaticMesh);
 	Mat->CheckMaterialUsage(MATUSAGE_InstancedStaticMeshes);
 #if WITH_EDITOR
-	Mat->ForceRecompileForRendering();
+	Mat->CacheShaders(EMaterialShaderPrecompileMode::Default);
 #endif
 	LandMaterialBase = Mat;
 	UE_LOG(LogTemp, Log, TEXT("ACEDat: created %s"), Name);
@@ -3122,8 +3127,14 @@ UMaterialInterface* UACEDatSubsystem::GetPortalStencilWriterMaterial()
 	{
 		return PortalStencilWriterMaterial;
 	}
+	const TCHAR* Name = TEXT("M_ACEPortalStencilWriter_v1");
 #if WITH_EDITORONLY_DATA
-	UMaterial* Mat = NewObject<UMaterial>(GetTransientPackage(), TEXT("M_ACEPortalStencilWriter_v1"), RF_Public | RF_Transient);
+	if (UMaterial* Existing = FindObject<UMaterial>(GetTransientPackage(), Name))
+	{
+		PortalStencilWriterMaterial = Existing;
+		return Existing;
+	}
+	UMaterial* Mat = NewObject<UMaterial>(GetTransientPackage(), Name, RF_Public | RF_Transient);
 	if (!Mat)
 	{
 		return nullptr;
@@ -3146,12 +3157,12 @@ UMaterialInterface* UACEDatSubsystem::GetPortalStencilWriterMaterial()
 	Mat->PreEditChange(nullptr);
 	Mat->PostEditChange();
 #if WITH_EDITOR
-	Mat->ForceRecompileForRendering();
+	Mat->CacheShaders(EMaterialShaderPrecompileMode::Default);
 #endif
 	PortalStencilWriterMaterial = Mat;
 	return PortalStencilWriterMaterial;
 #else
-	PortalStencilWriterMaterial = LoadCookedAceMaterial(TEXT("M_ACEPortalStencilWriter_v1"));
+	PortalStencilWriterMaterial = LoadCookedAceMaterial(Name);
 	return PortalStencilWriterMaterial;
 #endif
 }
@@ -3162,8 +3173,14 @@ UMaterialInterface* UACEDatSubsystem::GetPortalDepthApertureMaterial()
 	{
 		return PortalDepthApertureMaterial;
 	}
+	const TCHAR* Name = TEXT("M_ACEPortalDepthAperture_v1");
 #if WITH_EDITORONLY_DATA
-	UMaterial* Mat = NewObject<UMaterial>(GetTransientPackage(), TEXT("M_ACEPortalDepthAperture_v1"), RF_Public | RF_Transient);
+	if (UMaterial* Existing = FindObject<UMaterial>(GetTransientPackage(), Name))
+	{
+		PortalDepthApertureMaterial = Existing;
+		return Existing;
+	}
+	UMaterial* Mat = NewObject<UMaterial>(GetTransientPackage(), Name, RF_Public | RF_Transient);
 	if (!Mat)
 	{
 		return nullptr;
@@ -3186,12 +3203,12 @@ UMaterialInterface* UACEDatSubsystem::GetPortalDepthApertureMaterial()
 	Mat->PreEditChange(nullptr);
 	Mat->PostEditChange();
 #if WITH_EDITOR
-	Mat->ForceRecompileForRendering();
+	Mat->CacheShaders(EMaterialShaderPrecompileMode::Default);
 #endif
 	PortalDepthApertureMaterial = Mat;
 	return PortalDepthApertureMaterial;
 #else
-	PortalDepthApertureMaterial = LoadCookedAceMaterial(TEXT("M_ACEPortalDepthAperture_v1"));
+	PortalDepthApertureMaterial = LoadCookedAceMaterial(Name);
 	return PortalDepthApertureMaterial;
 #endif
 }
@@ -3389,7 +3406,7 @@ UMaterialInterface* UACEDatSubsystem::EnsureAceBuildingShellMaterialBase()
 	Mat->CheckMaterialUsage(MATUSAGE_StaticMesh);
 	Mat->CheckMaterialUsage(MATUSAGE_InstancedStaticMeshes);
 #if WITH_EDITOR
-	Mat->ForceRecompileForRendering();
+	Mat->CacheShaders(EMaterialShaderPrecompileMode::Default);
 #endif
 	BuildingShellMaterialBase = Mat;
 	UE_LOG(LogTemp, Log, TEXT("ACEDat: created building-shell doorway material v13 (lit + CSM-friendly)"));

@@ -7,6 +7,10 @@
 #include "ACEClientSubsystem.h"
 #include "ACESession.h"
 #include "Mods/ACEPluginSubsystem.h"
+#if PLATFORM_WINDOWS
+#include "Mods/Rynth/ACERynthLink.h"
+#include "Protocol/ACEBinaryReader.h"
+#endif
 #include "Sockets.h"
 #include "SocketSubsystem.h"
 #include "IPAddress.h"
@@ -152,6 +156,18 @@ bool FACEAppraisalCommandContextTest::RunTest(const FString&)
     Client->RequestBackgroundAppraisal(Mmd); Client->SendChatMessage(TEXT("@getinfo"));
     CheckCommand(0, TEXT("Relog never reuses a previous character's manual appraisal"));
     Client->SendChatMessage(TEXT("@vendordump")); CheckCommand(0, TEXT("No manual appraisal means no background inventory fallback"));
+#if PLATFORM_WINDOWS
+    {
+        auto Link=MakeShared<FACERynthLink>(GI->GetSubsystem<UACEPluginSubsystem>(),Client->GetSession().ToSharedRef());
+        const int32 Pending=Client->BackgroundAppraisals.FindRef(Mmd);
+        FACEBinaryWriter Body; Body.WriteInt32(Mmd);
+        FACEBinaryReader Reader(Body.GetData());
+        uint32 Code=0;
+        TestTrue(TEXT("Rynth equipment scan is sent as a background appraisal"),
+            Link->Perform(ACEGameAction::IdentifyObject,Reader,Code)==FACERynthLink::EResult::Accepted &&
+            Client->BackgroundAppraisals.FindRef(Mmd)==Pending+1);
+    }
+#endif
     return !HasAnyErrors();
 }
 #endif

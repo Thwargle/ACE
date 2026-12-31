@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "id": "autoquest",
+  "name": "Auto Quest",
+  "short_name": "AQ",
+  "version": "0.1.0",
+  "description": "Preview for v189 and later. Check timers, travel to objectives and collect rewards. Install and enable the official UCM 0.7.6 or later.",
+  "permissions": []
+}

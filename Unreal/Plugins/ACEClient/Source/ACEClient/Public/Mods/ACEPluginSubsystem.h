@@ -282,6 +282,11 @@ public:
     TSharedRef<SWidget> MakeDecalCatalogPanel();
     TSharedRef<SWidget> MakeLegacyCommandControl(bool Tank);
 #if PLATFORM_WINDOWS
+    TSharedPtr<class FACERynthLink> RynthLink;
+    void EnableRynthLink(bool bEnable);
+    bool DispatchRynthCommand(const FString& Line);
+    FString RynthStatus() const;
+    bool ApplyRynthMovement(bool Manual, bool Blocked, float& Forward, float& Strafe, float& Turn, bool& Running, TOptional<float>& Bearing);
     void ToggleDecalHost(const FString& Id,const FString& DllPath,bool Browse=false,const FString& EntryType=FString(),const FString& SavedHash=FString());
     bool ApplyDecalMovement(bool Manual,bool Blocked,float& Forward,float& Strafe,float& Turn,bool& Running,TOptional<float>& TurnBearing);
     bool HasDecalHost(const FString& Id) const { return DecalHosts.Contains(Id); }
@@ -357,6 +362,13 @@ public:
     TSharedPtr<FJsonObject> ItemToolsProgress;
     // Built-in crafting keeps the large recipe catalog out of per-tick Lua snapshots.
     TSharedPtr<struct FACEAutoCraftState> AutoCraft;
+    TSharedPtr<struct FACEAutoQuestState> AutoQuest;
+    TSharedRef<SWidget> MakeAutoQuestPanel();
+    void RefreshAutoQuestTimers();
+    FString AutoQuestRestriction(int32 Index,bool CheckOffer=true) const;
+    void BeginAutoQuest(int32 Index);
+    void ObserveAutoQuest(const FString& Text,const FString& Sender,int32 Type);
+    bool PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapshot,const TSharedPtr<FJsonObject>& Profile,TSharedPtr<FJsonObject>& Intent);
     TSharedRef<SWidget> MakeAutoCraftPanel(bool bShowTitle=true);
     void RefreshAutoCraft(bool Force=false);
     bool ImportAutoCraftCatalog(const FString& Path);

@@ -1650,6 +1650,27 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
         bPluginDrivingMovement=Plugins->IsDrivingMovement();
 #if PLATFORM_WINDOWS
         bPluginDrivingMovement|=Plugins->ApplyDecalMovement(bManualKeys || bSpaceDown,bPluginMovementBlocked || bVR,F,R,T,bRunning,DecalTurnBearing);
+        if (Plugins->RynthLink)
+        {
+            TOptional<float> Face;
+            if (Plugins->ApplyRynthMovement(bManualKeys || bSpaceDown, bPluginMovementBlocked || bVR || bServerTurnActive,
+                F, R, T, bRunning, Face))
+            {
+                bPluginDrivingMovement=true;
+                DecalTurnBearing.Reset();
+                // FACE is absolute. Apply it before the next move packet and prediction step.
+                if (Face.IsSet())
+                {
+                    if (!bHavePredictedPose) PredictedPose=Client->GetPlayerPosition();
+                    if (PredictedPose.IsValid())
+                    {
+                        PredictedPose.SetAceFacingFromUnrealDir2D(FACEPosition::UnrealDirFromAceHeadingDegrees(Face.GetValue()));
+                        bHavePredictedPose=true;
+                        bForceMovementResend=true;
+                    }
+                }
+            }
+        }
 #endif
     }
 

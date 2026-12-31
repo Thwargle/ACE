@@ -49,7 +49,7 @@ public:
             if(Decoder && Decoder->SetCompressed(Bytes.GetData(),Bytes.Num()) && Decoder->GetWidth()>0 && Decoder->GetWidth()<=256 && Decoder->GetHeight()>0 && Decoder->GetHeight()<=256)
                 Image.Reset(FImageUtils::ImportBufferAsTexture2D(Bytes));
         }
-        TSharedRef<SWidget> Art=SNew(SACEPluginIcon).Id(TEXT("plugin.options"));
+        TSharedRef<SWidget> Art=SNew(SACEPluginIcon).Id(IsOfficial(*Args._Entry)?Args._Entry->Id:TEXT("plugin.options"));
         if(Image.IsValid())
         {
             Brush.SetResourceObject(Image.Get()); Brush.ImageSize=FVector2D(Image->GetSizeX(),Image->GetSizeY());

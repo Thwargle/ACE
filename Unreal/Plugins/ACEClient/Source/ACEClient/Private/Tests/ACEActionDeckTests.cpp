@@ -54,6 +54,7 @@
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Slate/WidgetRenderer.h"
+#include "Types/PaintArgs.h"
 #include "Input/HittestGrid.h"
 #include "RenderingThread.h"
 #include "ImageUtils.h"
@@ -395,7 +396,18 @@ bool FACEActionDeckTest::RunTest(const FString&)
     ON_SCOPE_EXIT {Slate.ReleaseAllPointerCapture();Slate.ClearKeyboardFocus();if(OldFocus)Slate.SetKeyboardFocus(OldFocus);
         Canvas->HideDragIcon();Viewport->RemoveAllViewportWidgets();LP->ViewportClient=nullptr;Context.GameViewport=nullptr;
         Slate.UnregisterVirtualWindow(Window);Target->ReleaseResource();};
-    auto Frame=[&]{++GFrameCounter;Renderer.DrawWindow(Target,Window->GetHittestGrid(),Window,1.f,FVector2D(900,700),.016f);FlushRenderingCommands();};
+    const FGeometry WindowGeometry=FGeometry::MakeRoot(FVector2D(900,700),FSlateLayoutTransform());
+    auto Frame=[&]
+    {
+        ++GFrameCounter;
+        const FVector2D Origin=Window->GetPositionInScreen();
+        auto& HitGrid=Window->GetHittestGrid();
+        const FPaintArgs Args(nullptr,HitGrid,Origin,FApp::GetCurrentTime(),.016f);
+        Renderer.DrawWindow(Args,Target,Window,WindowGeometry,WindowGeometry.GetLayoutBoundingRect(),.016f);
+        // The offscreen renderer resets the grid to the texture origin. Pointer events use desktop coordinates.
+        HitGrid.SetHittestArea(Origin,WindowGeometry.GetLocalSize());
+        FlushRenderingCommands();
+    };
     Frame();Frame();
     auto Probe=MakeShared<FDeckInputProbe>();Slate.RegisterInputPreProcessor(Probe);
     ON_SCOPE_EXIT{Slate.UnregisterInputPreProcessor(Probe);};
@@ -439,10 +451,15 @@ bool FACEActionDeckTest::RunTest(const FString&)
         };
         // Use the actual viewport stack: native canvas, plugin windows, decorator.
         // Both source types must remain visible over the plugin and not steal drops.
+        const FVector2D DesktopOffset(629,79);
+        Window->SetCachedScreenPosition(DesktopOffset);Frame();Frame();
         for(bool Spell:{false,true})
         {
-            const FVector2D At=Point(30);
-            const FVector2D Local=Canvas->GetCachedGeometry().AbsoluteToLocal(At);
+            const FVector2D Pointer=Point(30);
+            const FVector2D At=Pointer-DesktopOffset;
+            const FVector2D Local=Canvas->GetCachedGeometry().AbsoluteToLocal(Pointer);
+            if(!TestTrue(TEXT("Moved window maps the pointer to the canvas paint position"),
+                Canvas->GetPaintSpaceGeometry().LocalToAbsolute(Local).Equals(At,.01f)))return false;
             Frame();const auto Before=ReadPixels();
             if(Spell)
             {
@@ -492,6 +509,8 @@ bool FACEActionDeckTest::RunTest(const FString&)
     }
     {
         const auto SavedDeck=Deck->ExportState();
+        const FVector2D DesktopOffset(-960,64);
+        Window->SetCachedScreenPosition(DesktopOffset);Frame();Frame();
         auto PathAt=[&](FVector2D At){return Slate.LocateWindowUnderMouse(At,{Window},false,0);};
         auto Press=[&](int32 Index)
         {
@@ -518,8 +537,9 @@ bool FACEActionDeckTest::RunTest(const FString&)
             TArray<FColor> Result;FReadSurfaceDataFlags Flags;Flags.SetLinearToGamma(false);
             Target->GameThread_GetRenderTargetResource()->ReadPixels(Result,Flags);return Result;
         };
-        auto CheckPreview=[&](FVector2D At,const FString& Screenshot)
+        auto CheckPreview=[&](FVector2D Pointer,const FString& Screenshot)
         {
+            const FVector2D At=Pointer-DesktopOffset;
             auto Preview=Find(ViewportContent,TEXT("ActionDeck.DragPreview"));
             if(!TestTrue(TEXT("Dragging creates a foreground icon"),Preview.IsValid()))return;
             TestTrue(TEXT("Drag icon cannot intercept the destination"),Preview->GetVisibility()==EVisibility::HitTestInvisible);
@@ -537,7 +557,7 @@ bool FACEActionDeckTest::RunTest(const FString&)
             TArray64<uint8> PNG;FImageUtils::PNGCompressImageArray(900,700,During,PNG);
             FFileHelper::SaveArrayToFile(PNG,*(FPaths::ProjectSavedDir()/Screenshot));
         };
-        const FVector2D Outside(850,600);
+        const FVector2D Outside=DesktopOffset+FVector2D(850,600);
         TestFalse(TEXT("Removal test ends outside the whole plugin window"),Host->IsPointInsidePluginWindow(TEXT("actiondeck"),Outside));
         for(bool Spell:{false,true})
         {
@@ -580,6 +600,7 @@ bool FACEActionDeckTest::RunTest(const FString&)
         Press(28);Move(Outside);Release(Outside);
         TestTrue(TEXT("Locked deck allows removing shortcuts"),Deck->Slot(28).Action==EACEDeckAction::Empty);
         Host->SetPluginWindowPinned(TEXT("actiondeck"),false);
+        Window->SetCachedScreenPosition(FVector2D::ZeroVector);
         Deck->Deserialize(SavedDeck);Deck->Save();Deck->Refresh(true);Frame();Frame();
     }
     TestTrue(TEXT("Drop onto scaled grid reaches the last slot"),Deck->DropAt(Point(35),Spare.Guid));

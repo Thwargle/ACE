@@ -261,6 +261,9 @@ void FACESession::Disconnect()
 	ChessBoardGuid = 0; ChessJoinPendingUntil = 0.0;
 	WorldObjects.Reset();
 	PlayerPositionQualities.Reset();
+	RecallDestinations.Reset();
+	PendingRecallKey = 0;
+	bRecallEnteringPortal = false;
 	bAfkMode=false;
 	EquipmentRemovalEvidence.Reset();
 	ObjectVisibilityDeadlines.Reset();
@@ -455,6 +458,9 @@ void FACESession::ClearWorldState()
 	ChessBoardGuid = 0; ChessJoinPendingUntil = 0.0;
 	WorldObjects.Reset();
 	PlayerPositionQualities.Reset();
+	RecallDestinations.Reset();
+	PendingRecallKey = 0;
+	bRecallEnteringPortal = false;
 	bAfkMode=false;
 	EquipmentRemovalEvidence.Reset();
 	ContainerContents.Reset();
@@ -1847,6 +1853,9 @@ void FACESession::HandleGameMessage(const TArray<uint8>& MessageBytes, double Re
 	const uint32 Opcode = Reader.ReadUInt32();
 
 	ACE_HUNT_DISPATCH(Message, Opcode);
+#if PLATFORM_WINDOWS
+	if (OnServerGameMessage.IsBound()) OnServerGameMessage.Broadcast(MessageBytes);
+#endif
 	if (State == EACESessionState::InWorld) OnWorldMessage.Broadcast(true,MessageBytes);
 	// Keep the original opcode and GUID on the Decal wire. Only the local
 	// stat handlers share their payload readers with the private variants.
@@ -2916,6 +2925,9 @@ void FACESession::HandlePlayerTeleport(FACEBinaryReader& Reader)
 	const uint16 ObjectTeleportSeq = Reader.ReadUInt16();
 	Reader.Align();
 	Log(FString::Printf(TEXT("PlayerTeleport seq=%u"), ObjectTeleportSeq));
+	bRecallEnteringPortal = PendingRecallKey && FPlatformTime::Seconds() <= RecallDeadline;
+	// A portal crossing may replace LastPortal. Never keep an old inferred exit.
+	RecallDestinations.Remove(9);
 	bPositionReportingSuspended = true;
 	bHaveReportedPosition = false;
 	// A pending interaction in the old location cannot survive portal entry.
@@ -2963,6 +2975,12 @@ void FACESession::HandlePlayEffect(FACEBinaryReader& Reader)
 
 void FACESession::EmitChatMessage(const FString& Text, const FString& Sender, int32 Type, int32 FilterType, const FString& RetailLine)
 {
+	if (Type == ACEChatMessageType::Magic && Sender.IsEmpty() && bUseBusy && !UseTargetGuid &&
+		Text == TEXT("You have attuned your spirit to this Lifestone. You will resurrect here after you die."))
+	{
+		const auto* Stone = WorldObjects.Find(UseSourceGuid);
+		if (Stone && Stone->IsLifeStone() && PlayerPosition.IsValid()) RecallDestinations.Add(4, PlayerPosition);
+	}
 	// Keep protocol categories intact for UCM/metas and third-party chat observers.
 	OnChatMessage.Broadcast(Text, Sender, Type);
 	TGuardValue<const FString*> LineScope(CurrentRetailChatLine, RetailLine.IsEmpty() ? nullptr : &RetailLine);
@@ -3697,6 +3715,8 @@ void FACESession::HandleWeenieError(FACEBinaryReader& Reader)
 		return;
 	}
 	const uint32 Code = Reader.ReadUInt32();
+	if (PendingRecallKey && !bRecallEnteringPortal)
+		PendingRecallKey = 0;
 	if (Code == 0x0529u) // TradeComplete: authoritative commit, before ResetTrade clears offers.
 	{
 		const auto Transferred = TradeSelfItems;
@@ -5271,6 +5291,8 @@ void FACESession::SendTeleToLifestone()
 		return;
 	}
 	SendGameAction(ACEGameAction::TeleToLifestone, {}, ACEQueue::WeenieQueue);
+	PendingRecallKey = 4; // Sanctuary, distinct from the linked stone
+	RecallDeadline = FPlatformTime::Seconds() + 25.;
 }
 
 void FACESession::SendTeleToMarketplace()
@@ -6415,6 +6437,19 @@ void FACESession::SendCastSpell(int32 SpellId, int32 TargetGuid)
 		W.WriteUInt32(static_cast<uint32>(SpellId));
 		SendGameAction(ACEGameAction::CastUntargetedSpell, W.GetData(), ACEQueue::WeenieQueue);
 	}
+	PendingRecallKey = 0;
+	switch (SpellId)
+	{
+	case 47: RecallDestinations.Remove(8); break;   // Primary Portal Tie
+	case 2646: RecallDestinations.Remove(16); break;
+	case 2644: RecallDestinations.Remove(15); break;
+	case 48: PendingRecallKey = 8; break;
+	case 2647: PendingRecallKey = 16; break;
+	case 2645: PendingRecallKey = 9; break;
+	case 1635: PendingRecallKey = 15; break;
+	}
+	if (TargetGuid && TargetGuid != PlayerGuid) PendingRecallKey = 0;
+	if (PendingRecallKey) RecallDeadline = FPlatformTime::Seconds() + 10.;
 	OnSpellCastRequested.Broadcast(SpellId, TargetGuid);
 }
 
@@ -7773,6 +7808,9 @@ void FACESession::BeginPendingUse(int32 Source, int32 Target)
 	UseStartedAt = FPlatformTime::Seconds();
 	UseSourceGuid = Source;
 	UseTargetGuid = Target;
+	if (!bRecallEnteringPortal) PendingRecallKey = 0;
+	if (const auto* Used = WorldObjects.Find(Source); Used && Used->IsLifeStone() && !Target)
+		RecallDestinations.Remove(4);
 	OnItemUseRequested.Broadcast(Source,Target);
 }
 
@@ -7824,6 +7862,7 @@ void FACESession::HandleUseDone(FACEBinaryReader& Reader)
 	PendingVendorCurrencyCost = 0;
 	ReleaseCursorUse();
 	ClearPendingUse();
+	if (Err && !bRecallEnteringPortal) PendingRecallKey = 0;
 	OnUseDone.Broadcast(Err);
 	if (Err != 0)
 	{
@@ -9311,7 +9350,14 @@ void FACESession::HandleUpdatePosition(FACEBinaryReader& Reader)
 		if (Guid == PlayerGuid)
 		{
 			InstanceSeq = IncomingInstance;
-			if (TeleportSeq != IncomingTeleport) SelectObject(0);
+			if (TeleportSeq != IncomingTeleport)
+			{
+				SelectObject(0);
+				if (bRecallEnteringPortal && PendingRecallKey && FPlatformTime::Seconds() <= RecallDeadline && Pos.IsValid())
+					RecallDestinations.Add(PendingRecallKey, Pos);
+				PendingRecallKey = 0;
+				bRecallEnteringPortal = false;
+			}
 			TeleportSeq = IncomingTeleport;
 			if (const auto* Obj = WorldObjects.Find(Guid))
 				ForcePositionSeq = Obj->PhysicsTimestamps[ACEPhysicsTimeStamp::ForcePosition];

@@ -18,6 +18,8 @@ namespace ACEWaypointAtlas
         TArray<FVector2D> Polygon;
     };
     const TArray<FRegion>& MapRegions();
+    int32 RegionAt(FVector2D Point,TConstArrayView<FRegion> Regions);
     TArray<FACEWaypointLandmark> FindRoute(FVector2D Start,const FACEWaypointLandmark& Destination,
-        TConstArrayView<FACEWaypointLandmark> Transports,TConstArrayView<FRegion> Regions,TFunctionRef<bool()> Cancelled);
+        TConstArrayView<FACEWaypointLandmark> Transports,TConstArrayView<FRegion> Regions,TFunctionRef<bool()> Cancelled,
+        double TransferCost=0.,TConstArrayView<double> OriginCosts={});
 }

@@ -1,4 +1,5 @@
 #include "Mods/ACEPluginPresentation.h"
+#include "Mods/ACEAutoQuest.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "ACEPluginVM.h"
 #include "Mods/ACEPluginFiles.h"
@@ -61,6 +62,12 @@ void UACEPluginSubsystem::UpdateCompanionChatContext()
     if(PluginChatSession.Pin()!=C->GetSession()||PluginChatPlayer!=Player||PluginChatServer!=C->GetServerName())
     {
         PluginChatEvents.Reset();PluginChatTextBytes=0;PluginChatContextStartSerial=PluginChatSerial;
+        if(AutoQuest)
+        {
+            AutoQuest->Links.Reset();AutoQuest->PendingLink=0;
+            for(auto& Stone:AutoQuest->Stones)Stone={};
+            AutoQuest->StoneStatus.Reset();
+        }
         // Logging back into the same character can reuse the session object.
         // Abandoned pages belong to the old login, not this reader's backlog.
         for(const auto& P:Plugins){P->ChatCursor=PluginChatContextStartSerial;P->ChatFilters.Reset();P->ChatInbox.Empty();P->ChatInboxBytes=0;P->ChatInboxDropped=0;}
@@ -73,6 +80,7 @@ void UACEPluginSubsystem::ObservePluginChat(const FString& Text,const FString& S
     using namespace ACEPluginCompanionPrivate; using ACEPluginCompanionPrivate::S; using ACEPluginCompanionPrivate::N;
     UpdateCompanionChatContext();
     if(!PluginChatPlayer)return;
+    if(AutoQuest)ObserveAutoQuest(Text,Sender,Type);
     const bool LuaReaders=Plugins.ContainsByPredicate([](const auto& P){return P->HasPresentation()&&P->Enabled&&P->Permissions.Contains(TEXT("chat"));});
 #if PLATFORM_WINDOWS
     if(!LuaReaders&&!HasDecalHost())return;
@@ -368,7 +376,7 @@ bool UACEPluginSubsystem::CompanionAction(FACEClientPlugin& P,const TSharedPtr<F
     bool Ok=false;
     if(Command==TEXT("/acueucm")){auto Peer=Find(TEXT("ucm"));if(Peer&&Peer->Enabled)Ok=RunUCMCommand(Arguments);}
     else if(Command==TEXT("/acueitems")){auto Peer=Find(TEXT("itemtools"));if(Peer&&Peer->Enabled)Ok=RunItemToolsCommand(Arguments);}
-    else if(Command==TEXT("/myquests")&&Arguments.IsEmpty()){C->SendChatMessage(TEXT("/myquests"));return true;}
+    else if(Command==TEXT("/myquests")&&Arguments.IsEmpty()){C->SendChatMessage(TEXT("@myquests"));return true;}
     else {Error=TEXT("Supported commands: /acueucm, /acueitems, /myquests");return false;}
     if(!Ok)Error=Notice.IsEmpty()?TEXT("Command target must be enabled and configured"):Notice;return Ok;
 }

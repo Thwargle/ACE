@@ -7,6 +7,8 @@ the [public Lua API](PublicAPI.md), [companion guide](Companions.md) or
 For original Virindi Tank and GoArrow DLLs on Windows, chat plugins or profile imports,
 see [optional Decal compatibility](Decal.md). All compatibility options start off.
 
+Windows desktop users can connect [RynthLink](RynthLink.md) to a local RynthHost from **Plugin Manager → Installed**.
+
 ## Manage plugins
 
 On the login screen, select **Plugin Manager** on the main bar to install official and community plugins.
@@ -60,6 +62,8 @@ also accepts `@`. Older plugin command spellings remain aliases. Use
 
 - [Waypoint](Waypoint.md) searches the bundled or imported atlas and guides you
   along a route with an arrow and pinned map.
+- [Auto Quest](AutoQuest.md) (preview) uses UCM for outdoor hunts, Facility Hub quests
+  and selectable item exchanges. It checks timers and verifies turn-ins.
 - [Item Tools](ItemTools.md) handles stack merging, bulk giving, vendor exchanges,
   chest distribution and supply restocking.
 - [Auto Craft](AutoCraft.md) finds recipes, prepares ingredients and crafts a

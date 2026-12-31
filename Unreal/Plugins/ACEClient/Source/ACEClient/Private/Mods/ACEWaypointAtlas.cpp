@@ -194,7 +194,7 @@ const TArray<FRegion>& MapRegions()
     return Regions;
 }
 
-static int32 RegionAt(const FVector2D Point,TConstArrayView<FRegion> Regions)
+int32 RegionAt(const FVector2D Point,TConstArrayView<FRegion> Regions)
 {
     for(int32 Index=0;Index<Regions.Num();++Index)
     {
@@ -215,8 +215,12 @@ static int32 RegionAt(const FVector2D Point,TConstArrayView<FRegion> Regions)
 }
 
 TArray<FACEWaypointLandmark> FindRoute(FVector2D Start,const FACEWaypointLandmark& Destination,
-    TConstArrayView<FACEWaypointLandmark> Transports,TConstArrayView<FRegion> Regions,TFunctionRef<bool()> Cancelled)
+    TConstArrayView<FACEWaypointLandmark> Transports,TConstArrayView<FRegion> Regions,TFunctionRef<bool()> Cancelled,
+    double TransferCost,TConstArrayView<double> OriginCosts)
 {
+    // Optional leading links are actions available here (recalls, gems).
+    // Charge their individual costs once, never as ordinary map portals.
+    if(OriginCosts.Num()>Transports.Num())return {};
     struct FStop
     {
         FVector2D Entrance,Exit;
@@ -250,10 +254,11 @@ TArray<FACEWaypointLandmark> FindRoute(FVector2D Start,const FACEWaypointLandmar
         {
             FStop& To=Stops[I];
             if(To.Visited)continue;
-            if(From.ExitRegion==To.EntranceRegion)
+            const bool FromOrigin=I<OriginCosts.Num();
+            if(FromOrigin?Current==Origin:From.ExitRegion==To.EntranceRegion)
             {
-                const double Walk=FVector2D::Distance(From.Exit,To.Entrance);
-                const double Total=From.Distance+Walk;
+                const double Walk=FromOrigin?0.:FVector2D::Distance(From.Exit,To.Entrance);
+                const double Total=From.Distance+Walk+(FromOrigin?OriginCosts[I]:(I==Goal?0.:TransferCost));
                 const int32 Hops=From.Hops+(I!=Goal);
                 if(Walk<50. && (Total<To.Distance || (Total==To.Distance && Hops<To.Hops)))
                 {

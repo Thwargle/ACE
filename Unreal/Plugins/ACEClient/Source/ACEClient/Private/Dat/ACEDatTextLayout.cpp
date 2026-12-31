@@ -2,7 +2,7 @@
 
 namespace
 {
-	bool White(uint16 C) { return C == 9 || C == 13 || C == 32; }
+	bool IsDatLayoutWhitespace(uint16 C) { return C == 9 || C == 13 || C == 32; }
 	bool EastAsian(uint16 C)
 	{
 		return (C >= 0x1100 && C <= 0x11FF) || (C >= 0x3000 && C <= 0xD7AF)
@@ -21,7 +21,7 @@ namespace
 	{
 		// Treat CRLF as one hard break even when the preceding word overflows.
 		if (Prev == 13 && Cur == 10) return false;
-		return Prev == 10 || ((White(Prev) || EastAsian(Prev) || EastAsian(Cur))
+		return Prev == 10 || ((IsDatLayoutWhitespace(Prev) || EastAsian(Prev) || EastAsian(Cur))
 			&& !NonBeginning(Cur) && Prev != 40 && Prev != 0xFF08);
 	}
 }
@@ -78,7 +78,7 @@ TArray<FACEBitmapTextLine> ACEDatText::Layout(const FACEDatFont& Font,
 				bWrappable = true;
 				bMustWrap = Prev == 10;
 			}
-			else if (bBreakLongWords && I > Start && !White(C) && C != 10 && Accumulated + CharWidth > MarginWidth)
+			else if (bBreakLongWords && I > Start && !IsDatLayoutWhitespace(C) && C != 10 && Accumulated + CharWidth > MarginWidth)
 			{
 				LastBreak = I;
 				Accumulated = 0;
@@ -87,12 +87,12 @@ TArray<FACEBitmapTextLine> ACEDatText::Layout(const FACEDatFont& Font,
 		}
 		Width += CharWidth;
 		Accumulated += CharWidth;
-		const int32 VisibleWidth = Width - ((White(C) || C == 10) ? CharWidth : 0);
+		const int32 VisibleWidth = Width - ((IsDatLayoutWhitespace(C) || C == 10) ? CharWidth : 0);
 		if (bMustWrap || (bWrappable && VisibleWidth > MarginWidth))
 		{
 			int32 LineWidth = Width - Accumulated;
 			const uint16 EndChar = Text[LastBreak - 1];
-			if (White(EndChar) || EndChar == 10) LineWidth -= Advance(Font, EndChar);
+			if (IsDatLayoutWhitespace(EndChar) || EndChar == 10) LineWidth -= Advance(Font, EndChar);
 			Lines.Add({Start, LastBreak, LineWidth});
 			Start = LastBreak;
 			Width = Accumulated;

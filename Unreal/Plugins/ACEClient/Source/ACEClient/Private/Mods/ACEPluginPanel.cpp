@@ -162,6 +162,15 @@ namespace ACEPluginPanelPrivate
                     .ToolTip(FACEPluginStyle::Tooltip(FText::FromString(TEXT("Reload installed plugins. Running plugins will stop."))))
                     .OnClicked_Lambda([this](){Host->Discover();ManagerNotice=Host->Notice;Rebuild();return FReply::Handled();})[Label(TEXT("Refresh"),16)]];
                 Add(Header);
+#if PLATFORM_WINDOWS
+                Add(SNew(SVerticalBox)
+                    +SVerticalBox::Slot().AutoHeight()[SNew(SCheckBox).Tag(TEXT("RynthLink")).Style(&FACEPluginStyle::Current()->Check)
+                        .IsChecked_Lambda([this]{return Host->RynthLink ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;})
+                        .OnCheckStateChanged_Lambda([this](ECheckBoxState S){Host->EnableRynthLink(S==ECheckBoxState::Checked);})
+                        [Label(TEXT("Enable RynthLink (local RynthHost)"),16)]]
+                    +SVerticalBox::Slot().AutoHeight()[SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",14)).AutoWrapText(true)
+                        .Text_Lambda([this]{return FText::FromString(Host->RynthStatus());})]);
+#endif
                 Add(SNew(SHorizontalBox)
                     +SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)[Label(TEXT("Enabled plugin limit (0 = unlimited)"),16)]
                     +SHorizontalBox::Slot().AutoWidth().Padding(8,0)[SNew(SBox).WidthOverride(110)
@@ -206,7 +215,8 @@ namespace ACEPluginPanelPrivate
                         [SNew(SVerticalBox)+SVerticalBox::Slot().AutoHeight()[SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",18)).Text_Lambda([P]{return FText::FromString(P->DisplayTitle());})]
                         +SVerticalBox::Slot().AutoHeight().Padding(0,4,0,0)[SNew(SACEPluginText).Text(FText::FromString(P->Description))
                             .Font(FACEPluginStyle::NativeFont("Regular",14)).ColorAndOpacity(FLinearColor(.86f,.83f,.75f)).AutoWrapText(true)]];
-                    const FString Capabilities=P->LocalService?(P->Permissions.Contains(TEXT("local_tools"))?TEXT("Local appearance and bundled native converter. Native tools run outside the Lua sandbox."):TEXT("Local cosmetic appearance only")):P->Permissions.IsEmpty()?TEXT("No game actions"):TEXT("Game actions: ")+FString::Join(P->Permissions,TEXT(", "));
+                    const FString Capabilities=P->Id==TEXT("autoquest")?TEXT("Uses the official UCM's game permissions when you press Complete."):
+                        P->LocalService?(P->Permissions.Contains(TEXT("local_tools"))?TEXT("Local appearance and bundled native converter. Native tools run outside the Lua sandbox."):TEXT("Local cosmetic appearance only")):P->Permissions.IsEmpty()?TEXT("No game actions"):TEXT("Game actions: ")+FString::Join(P->Permissions,TEXT(", "));
                     Row->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(0,0,12,0)[SNew(SCheckBox).Tag(FName(*(TEXT("PluginEnabled.")+P->Id))).Style(&FACEPluginStyle::Current()->Check).Padding(4)
                         .ToolTip(FACEPluginStyle::Tooltip(FText::FromString(Capabilities)))
                         .IsChecked_Lambda([P](){return P->Enabled?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
@@ -255,6 +265,7 @@ namespace ACEPluginPanelPrivate
             // Notice is shared action feedback, not this plugin's title or status.
             // Each plugin supplies its own feedback inside its panel.
             if(UACEPluginSubsystem::IsLedger(P->Id)){Add(Host->MakeLedgerPanel(P->Id));return;}
+            if(P->Id==TEXT("autoquest")){Add(Host->MakeAutoQuestPanel());return;}
             if(P->Id==TEXT("waypoint")){Add(SNew(SBox).HeightOverride(650)[Host->MakeWaypointPanel()]);return;}
             if(P->Id==TEXT("looteditor")){Add(SNew(SBox).HeightOverride(650)[Host->MakeUCMPanel(TEXT("Standalone loot"))]);return;}
             if(P->Id==TEXT("ucmmicro")||P->UsesCompactControls()){Add(Host->MakeUCMMicroPanel(P->Id));return;}
@@ -400,6 +411,7 @@ TSharedRef<SWidget> UACEPluginSubsystem::MakePanel(const FString& PluginId)
     FACEPluginStyle::Use(this,PluginId);
     // Named panels live inside the desktop frame, which already supplies their title.
     if(IsLedger(PluginId))return MakeLedgerPanel(PluginId);
+    if(PluginId==TEXT("autoquest"))return MakeAutoQuestPanel();
     if(PluginId==TEXT("itemtools"))return MakeItemToolsPanel(false);
     if(PluginId==TEXT("autocraft"))return MakeAutoCraftPanel(false);
     if(PluginId==TEXT("ucm.log"))return MakeUCMLogPanel();

@@ -35,6 +35,17 @@ void SACEPluginIcon::Construct(const FArguments& Args)
         Line({{7,26},{4,29}},Paper);Line({{25,26},{28,29}},Paper);
         Fill({{16,10},{21,15},{16,21},{11,15}},Teal);
     }
+    else if(Id==TEXT("autoquest")) // Folded parchment, check and a two-tone quill.
+    {
+        Line({{22,22},{22,29},{3,29},{3,3},{15,3},{20,8}},Gold);
+        Fill({{14,3},{20,9},{14,9}},Paper);
+        Line({{6,9},{11,9}},Paper);Line({{6,13},{14,13}},Paper);
+        Fill({{5,21},{7,19},{11,23},{11,27}},Teal);
+        Fill({{11,23},{16,16},{18,18},{11,27}},Teal);
+        Fill({{18,18},{20,10},{25,5},{31,2}},Gold);
+        Fill({{18,18},{31,2},{30,10},{25,13},{27,13},{24,17}},Paper);
+        Line({{15,25},{19,17},{24,11}},Gold);
+    }
     else if(Id==TEXT("ucmmicro")) // Three compact switches.
     {
         for(int32 I=0;I<3;++I)

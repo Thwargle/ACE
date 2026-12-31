@@ -289,14 +289,42 @@ bool FACESceneryParticleLightingTest::RunTest(const FString&)
 
     Batches.Emplace(TEXT("ace.Particles.Batched"),1);
     TArray<AACERegionSceneryActor*> Dense;
+    // Use parallel, unrotated placements so duplicated draws cannot hide behind
+    // the random yaw of a RegionDesc placement. Check the birth offsets in
+    // emitter space, separately from the world positions of the actors.
+    TSet<FIntPoint> FirstOffsets, LaterOffsets;
     for (int32 Index = 0; Index < 64; ++Index)
     {
         auto* Owner = World->SpawnActor<AACERegionSceneryActor>();
         Owner->SetActorLocation(FVector((Index % 8) * 50, (Index / 8) * 50, 0));
         if (!TestTrue(TEXT("Dense snow fixture initializes actual scenery"), Owner->InitializeFromSetup(Cases[Index % 2].Setup, 1.f, 100.f, false, true))) return false;
         Dense.Add(Owner);
-        for (int32 Frame = 0; Frame < 60; ++Frame) Owner->ScriptComponent->TickParticleSimulation(1.f / 60.f);
+        auto* FX = Owner->ScriptComponent.Get();
+        if (!TestEqual(TEXT("One emitter per placement"), FX->ActiveEmitters.Num(), 1)) return false;
+        const auto& Snow = FX->ActiveEmitters[0];
+        if (!TestEqual(TEXT("Both retail snow scripts start with two flakes"), Snow.Particles.Num(), 2)) return false;
+        auto CheckBirth = [&](int32 Slot, TSet<FIntPoint>& Samples)
+        {
+            const auto& Flake = Snow.Particles[Slot];
+            const FVector Offset = Flake.Offset;
+            Samples.Add(FIntPoint(FMath::RoundToInt(Offset.X), FMath::RoundToInt(Offset.Y)));
+            TestTrue(TEXT("Snow spawns on the authored annulus at 17 m"),
+                FMath::IsNearlyEqual(Offset.Z, 1700., .01) && Offset.Size2D() >= Snow.Info.MinOffset * 100. - .01
+                && Offset.Size2D() <= Snow.Info.MaxOffset * 100. + .01);
+            TestTrue(TEXT("Snow falls along its authored local velocity"),
+                Flake.A.Equals(FVector(0, 0, Snow.Info.A.Z * 100.), .01));
+        };
+        CheckBirth(0, FirstOffsets);
+        FX->TickEmitters(float(Snow.Info.Birthrate));
+        TestEqual(TEXT("Retail waits until strictly after the birth interval"), Snow.Particles.Num(), 2);
+        FX->TickEmitters(1.f / 30.f);
+        if (!TestEqual(TEXT("One new flake after the interval"), Snow.Particles.Num(), 3)) return false;
+        CheckBirth(2, LaterOffsets);
     }
+    AddInfo(FString::Printf(TEXT("Distinct snow offsets across 64 placements, first %d, next timed %d"),
+        FirstOffsets.Num(), LaterOffsets.Num()));
+    TestTrue(TEXT("Independent initial snow across neighboring scenery"), FirstOffsets.Num() >= 60);
+    TestTrue(TEXT("Independent timed snow across neighboring scenery"), LaterOffsets.Num() >= 60);
     int32 Particles = 0, InitialLights = 0;
     for (auto* Owner : Dense)
     {

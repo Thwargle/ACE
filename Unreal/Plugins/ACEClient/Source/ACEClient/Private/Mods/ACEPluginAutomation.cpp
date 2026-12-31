@@ -1,5 +1,6 @@
 #include "Mods/ACEPluginSubsystem.h"
 #include "Mods/ACEAutoCraft.h"
+#include "Mods/ACEAutoQuest.h"
 #include "ACEClientSubsystem.h"
 #include "ACEDatSubsystem.h"
 #include "ACEPlayerController.h"
@@ -252,6 +253,7 @@ void UACEPluginSubsystem::RecordCombatDeath(int32 Guid)
     LastCombatDeath->SetNumberField(TEXT("id"),uint32(Guid));
     LastCombatDeath->SetNumberField(TEXT("time"),FPlatformTime::Seconds());
     LastCombatDeath->SetNumberField(TEXT("teleport_sequence"),Client->GetTeleportSeq());
+    if(AutoQuest&&AutoQuest->Running)AutoQuest->Run.Rares.CheckUntil=FPlatformTime::Seconds()+3.;
 }
 void UACEPluginSubsystem::ObserveTargetHealth(int32 Guid,float Fraction)
 {
@@ -1402,7 +1404,9 @@ void UACEPluginSubsystem::ExtendSnapshot(const TSharedPtr<FJsonObject>& Out)
                         return !Owner.IsEmpty()&&(NormalizedKiller.Equals(Owner,ESearchCase::IgnoreCase)||NormalizedKiller.StartsWith(Owner+TEXT("'s "),ESearchCase::IgnoreCase));
                     };
                     const FString PlayerName=S(CharStrings,TEXT("1"));
-                    if(Matches(PlayerName)||Matches(PlayerObject.Name))Killer=PlayerName.IsEmpty()?PlayerObject.Name:PlayerName;
+                    const bool OwnKill=Matches(PlayerName)||Matches(PlayerObject.Name);
+                    J->SetBoolField(TEXT("own_kill"),OwnKill);
+                    if(OwnKill)Killer=PlayerName.IsEmpty()?PlayerObject.Name:PlayerName;
                     else for(const auto& M:Fellowship.Members)if(Matches(M.Name)){Killer=M.Name;break;}
                     // vTank matches the generation notice after the killer's name.
                     J->SetStringField(TEXT("killer"),Killer);J->SetBoolField(TEXT("rare"),Description.Find(TEXT("generated"),ESearchCase::IgnoreCase,ESearchDir::FromStart,End+1)!=INDEX_NONE);
@@ -1955,6 +1959,9 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
     }
     if(Action==TEXT("use_item"))
     {
+        // A queued stance switch can outlive a trade, stack merge or transfer.
+        if(P.Id==TEXT("ucm")&&AutoQuest&&AutoQuest->Running&&AutoQuest->Run.Travel.Item&&
+            (!Found||Id!=AutoQuest->Run.Travel.Item||!ACEAutoQuest::AvailableGem(C,Item,AutoQuest->Run.Travel.Key)))return true;
         if(Owned&&ACEInventoryRules::IsUsable(Item.ItemUseable))
         {
             if((Item.ItemType&ACEItemType::ManaStone)&&!LootItemAvailable(C,Item,true))
@@ -1982,6 +1989,22 @@ bool UACEPluginSubsystem::ExecuteInventory(FACEClientPlugin& P,const TSharedPtr<
         if(FollowingPortal && (!PendingFollowPortal() || FollowPortal.Id!=Id)) return true;
         if(Found&&Item.IsSelectableWorldObject() && (Action!=TEXT("open_corpse")||Item.IsCorpse()))
         {
+            // Another player or a linked lever can open it during the
+            // deferred switch to peace mode. A second Use would close it.
+            if(B(I,TEXT("open_only"))&&(!Item.IsDoor()||Item.IsEthereal()))return true;
+            if(I->HasField(TEXT("linked_gate")))
+            {
+                if(!AutoQuest||!AutoQuest->Running)return true;
+                const auto& Run=AutoQuest->Run;
+                const auto Steps=ACEAutoQuest::Catalog()[Run.Index].Gates;
+                const auto* Task=Run.Sequence.Current();
+                const auto* Step=Run.Sequence.Lever;
+                if(!Step&&Task&&Task->Kind==ACEAutoQuest::ETask::Gate&&Steps.IsValidIndex(Task->Target))
+                    Step=&Steps[Task->Target];
+                if(!Step||Step->Pressure||Id!=int32(Step->SwitchId)||Item.WeenieClassId!=Step->SwitchClass||
+                    N(I,TEXT("linked_gate"))!=Step->GateId||
+                    ACEAutoQuest::GateState(*Step,C->GetSession()->GetWorldObjects())!=ACEAutoQuest::EGateState::Closed)return true;
+            }
             if(auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController()))
             {
                 // Corpse Use/loot is valid while armed. Preserve the player's
@@ -2213,9 +2236,22 @@ void UACEPluginSubsystem::ForgetTargetEffects(int32 Target)
 
 void UACEPluginSubsystem::ObserveTargetSpellCast(int32 Spell,int32 Target)
 {
+    // A manual tie may precede opening the quest panel.
+    auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+    if(Spell==47||Spell==2644||Spell==2646)
+    {
+        UpdateCompanionChatContext();
+        if(!AutoQuest)AutoQuest=MakeShared<FACEAutoQuestState>();
+        if(!AutoQuest->Running&&(AutoQuest->Session.Pin()!=C->GetSession()||AutoQuest->Player!=C->GetPlayerGuid()||
+           AutoQuest->Server!=C->GetServerName()))
+        {
+            *AutoQuest={};AutoQuest->Session=C->GetSession();AutoQuest->Player=C->GetPlayerGuid();AutoQuest->Server=C->GetServerName();
+        }
+    }
+    if(AutoQuest&&(AutoQuest->PendingLink||Spell==47||Spell==2644||Spell==2646))
+        AutoQuest->ObserveLinkCast(Spell,Target,FPlatformTime::Seconds());
     ObservedAction=MakeShared<FJsonObject>();ObservedAction->SetStringField(TEXT("type"),TEXT("cast"));ObservedAction->SetStringField(TEXT("stage"),TEXT("requested"));ObservedAction->SetNumberField(TEXT("spell"),Spell);ObservedAction->SetNumberField(TEXT("target"),uint32(Target));EmitPluginAction(ObservedAction);
     LastTargetEffectSpell=Spell;LastTargetEffectTarget=Target;
-    auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
     auto* Dat=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
     FACEWorldObject Object;uint32 School=0,Power=0,Category=0,Flags=0,Icon=0;double Duration=0;FString Name;
     if(!Target||Target==C->GetPlayerGuid()||!Dat->TryGetPluginSpellInfo(Spell,School,Power,Category,Flags,Duration)

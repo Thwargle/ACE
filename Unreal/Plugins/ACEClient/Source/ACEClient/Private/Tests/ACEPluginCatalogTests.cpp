@@ -1,6 +1,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Mods/ACEPluginCatalog.h"
+#include "Mods/ACEPluginDesktop.h"
 #include "Mods/ACEPluginFiles.h"
+#include "Mods/ACEPluginIcon.h"
 #include "Mods/ACEPluginSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -9,12 +11,14 @@
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/ScopeExit.h"
+#include "Serialization/JsonSerializer.h"
 #include "HAL/FileManager.h"
 #include "HttpModule.h"
 #include "HttpManager.h"
 #include "ImageUtils.h"
 #include "Slate/WidgetRenderer.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Interfaces/IPluginManager.h"
 #include "Mods/ACEPluginVM.h"
@@ -132,7 +136,85 @@ bool FACEPluginCatalogTest::RunTest(const FString&)
     Remove(*Host,E.Id,Error);
     TestTrue(TEXT("Uninstall deletes managed and renamed manual folders"),!Host->Find(E.Id)&&!IFileManager::Get().DirectoryExists(*FPaths::GetPath(Manual))&&!IFileManager::Get().DirectoryExists(*(Root/TEXT("Catalog/Packages")/E.Id)));
     TestTrue(TEXT("Profiles created on a fresh install never trigger a later migration"),!FLegacyRestore::Prepare(*Host));
+    TFunction<TSharedPtr<SWidget>(TSharedRef<SWidget>,FName)> Find=[&](TSharedRef<SWidget> W,FName Name)->TSharedPtr<SWidget>
+    {
+        if(W->GetTag()==Name)return W;
+        auto* C=W->GetChildren();for(int32 I=0;I<C->Num();++I)if(auto Found=Find(C->GetChildAt(I),Name))return Found;
+        return {};
+    };
     FString Fixtures;
+    // Exercise unpublished packages without requiring an entry in the public or legacy catalog.
+    if(FParse::Value(FCommandLine::Get(),TEXT("AutoQuestFixtureDir="),Fixtures))
+    {
+        FString Index;
+        TArray<FEntry> Draft;
+        if(!TestTrue(TEXT("Read local draft catalog"),FFileHelper::LoadFileToString(Index,*(Fixtures/TEXT("catalog.xml")))&&Parse(Index,Draft,Error)))return false;
+        for(const auto& Entry:Draft)
+        {
+            TArray<uint8> Asset;
+            if(!TestTrue(Entry.Id+TEXT(" draft package loaded"),FFileHelper::LoadFileToArray(Asset,*(Fixtures/(Entry.Id+TEXT(".acplugin"))))))return false;
+            if(!Install(*Host,Entry,Asset,Error)){AddError(Error);return false;}
+            TestTrue(Entry.Id+TEXT(" package is current"),Inspect(*Host,Entry).State==EInstallState::Current);
+        }
+        {
+            const auto Manager=Host->MakePanel();
+            for(const TCHAR* Id:{TEXT("ucm"),TEXT("autoquest")})
+            {
+                auto Toggle=StaticCastSharedPtr<SCheckBox>(Find(Manager,FName(*(FString(TEXT("PluginEnabled."))+Id))));
+                if(!TestTrue(FString(Id)+TEXT(" installed, awaiting opt-in"),Toggle&&!Toggle->IsChecked()))return false;
+                Toggle->ToggleCheckedState();
+            }
+        }
+        FString Saved;
+        if(!TestTrue(TEXT("Reload the manager choices from disk"),
+            FFileHelper::LoadFileToString(Saved,*(Root/TEXT("settings.json")))&&
+            FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Saved),Host->Settings)))return false;
+        Host->Discover();
+        const auto Quest=Host->Find(TEXT("autoquest")),UCM=Host->Find(TEXT("ucm"));
+        if(!TestTrue(TEXT("Both choices survive rediscovery"),Quest&&Quest->Enabled&&UCM&&UCM->Enabled&&UCM->bBundledUCM))return false;
+        {
+            const auto Manager=Host->MakePanel();
+            auto Open=StaticCastSharedPtr<SButton>(Find(Manager,TEXT("PluginOpen.autoquest")));
+            if(!TestTrue(TEXT("Manager can open Auto Quest"),Open&&Open->IsEnabled()))return false;
+            Open->SimulateClick();
+            TestTrue(TEXT("Manager opened the native quest picker"),Find(Manager,TEXT("AutoQuest.Picker")).IsValid());
+            TestFalse(TEXT("Opening the panel does not start UCM"),UCM->Running);
+        }
+        if(FApp::CanEverRender())
+        {
+            FWidgetRenderer Renderer(true,true);
+            const FVector2D Size(128,128);
+            auto* Target=FWidgetRenderer::CreateTargetFor(Size,TF_Bilinear,true);
+            ON_SCOPE_EXIT{Target->ReleaseResource();};
+            Renderer.DrawWidget(Target,SNew(SACEPluginIcon).Id(Quest->Id),Size,0);FlushRenderingCommands();
+            TArray<FColor> Pixels;
+            if(!TestTrue(TEXT("Read the Auto Quest emblem"),Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels)))return false;
+            TArray64<uint8> Png;
+            FImageUtils::PNGCompressImageArray(128,128,Pixels,Png);
+            TestTrue(TEXT("Save draft artwork"),FFileHelper::SaveArrayToFile(Png,*(FPaths::ProjectSavedDir()/TEXT("Automation/AutoQuest.png"))));
+            const auto Dock=SNew(SACEPluginDesktop).Host(Host);
+            const FVector2D DockSize(680,480);
+            auto* DockTarget=FWidgetRenderer::CreateTargetFor(DockSize,TF_Bilinear,true);
+            ON_SCOPE_EXIT{DockTarget->ReleaseResource();};
+            auto DrawDock=[&]{++GFrameCounter;Renderer.DrawWidget(DockTarget,Dock,DockSize,.016f);FlushRenderingCommands();};
+            DrawDock();DrawDock();
+            const auto Button=StaticCastSharedPtr<SButton>(Find(Dock,TEXT("PluginBarButton.autoquest")));
+            if(!TestTrue(TEXT("Enabled Auto Quest has a plugin bar button"),Button.IsValid()))return false;
+            TestEqual(TEXT("Auto Quest artwork fits the compact bar"),FVector2D(Button->GetContent()->GetCachedGeometry().GetLocalSize()),FVector2D(16,16));
+            Button->SimulateClick();DrawDock();DrawDock();
+            TestTrue(TEXT("Auto Quest icon opens the quest picker"),Dock->IsOpen(Quest->Id)&&Find(Dock,TEXT("AutoQuest.Picker")).IsValid());
+            Pixels.Reset();Png.Reset();
+            if(DockTarget->GameThread_GetRenderTargetResource()->ReadPixels(Pixels))
+            {
+                FImageUtils::PNGCompressImageArray(DockTarget->SizeX,DockTarget->SizeY,Pixels,Png);
+                FFileHelper::SaveArrayToFile(Png,*(FPaths::ProjectSavedDir()/TEXT("Automation/AutoQuestBar.png")));
+            }
+            Button->SimulateClick();
+            TestFalse(TEXT("Clicking the icon again closes the panel"),Dock->IsOpen(Quest->Id));
+        }
+        TestTrue(TEXT("Uninstall the draft without affecting UCM"),Remove(*Host,Quest->Id,Error)&&!Host->Find(Quest->Id)&&Host->Find(UCM->Id).IsValid());
+        TestTrue(TEXT("Remove the UCM fixture"),Remove(*Host,UCM->Id,Error));
+    }
     if(FParse::Value(FCommandLine::Get(),TEXT("OfficialPluginFixtureDir="),Fixtures))
     {
         FString LegacyXml;
@@ -183,12 +265,6 @@ bool FACEPluginCatalogTest::RunTest(const FString&)
         auto* Target=FWidgetRenderer::CreateTargetFor(Size,TF_Bilinear,true);
         ON_SCOPE_EXIT{Target->ReleaseResource();};
         auto Draw=[&]{for(int32 I=0;I<3;++I){++GFrameCounter;Renderer.DrawWidget(Target,Browser,Size,.016f);FlushRenderingCommands();}};
-        TFunction<TSharedPtr<SWidget>(TSharedRef<SWidget>,FName)> Find=[&](TSharedRef<SWidget> W,FName Name)->TSharedPtr<SWidget>
-        {
-            if(W->GetTag()==Name)return W;
-            auto* C=W->GetChildren();for(int32 I=0;I<C->Num();++I)if(auto Found=Find(C->GetChildAt(I),Name))return Found;
-            return {};
-        };
         Draw();FHttpModule::Get().GetHttpManager().Flush(EHttpFlushReason::Default);Draw();
         TArray<FColor> Pixels;
         if(Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels))

@@ -1,0 +1,799 @@
+#include "Mods/ACEDungeonPath.h"
+#include "ACEDatSubsystem.h"
+#include "Dat/ACELandblockMeshBuilder.h"
+#include "Mods/ACEPluginTerrain.h"
+#include "Algo/Reverse.h"
+
+namespace ACEDungeonPath
+{
+// Half-metre samples in AC block-local coordinates. Multiple floors may share
+// the same XY. Only physical room-to-room connections can join samples.
+constexpr double Pitch=.5, Radius=.48, Step=.5, Height=1.85;
+constexpr int MaxSamples=100000;
+// Only these surveyed gaps permit jumps. Both ends must exist on
+// unobstructed DAT floor samples. A wall is never a generic jump edge.
+struct FJump {uint32 Block;FVector From,To;};
+static const FJump Crossings[]={
+    // Tower exterior, broken spiral stairs above the pressure plate, and
+    // the open lip behind the final lever puzzle. All are one-way.
+    {0x709d,{40.5,27,245.643},{42,32,246.745}},
+    {0x644a,{19.5,-64,-21.361},{22.5,-64,-20.698}},
+    {0x644a,{24,-62,-19.146},{24,-60,-17.95}},
+    {0x644a,{18,-60,-17.95},{16,-60,-17.95}},
+    {0x644a,{50,-61,-11.995},{50,-66,-12}},
+    {0x1c6,{63,-10,0},{70,-10,0}},
+    {0x1c6,{71,-10,0},{79,-10,0}},
+    {0x1c6,{80,-33,0},{80,-40,0}},
+    {0x1c6,{80,-40,0},{80,-50,0}},
+    {0x1c6,{67,-60,0},{60,-66,0}},
+    {0x1c6,{80,-10,0},{87,-10,0}},
+    {0x1fd,{70,-90,-6},{77,-90,-6}},
+    {0x1fd,{77,-107,-18},{73,-103,-18}},
+    {0x1fd,{67,-103,-18},{63,-107,-18}}
+};
+bool JumpEdge(uint32 Cell,FVector From,FVector To)
+{
+    for(const auto& Jump:Crossings)
+        if((Cell>>16)==Jump.Block&&From.Equals(Jump.From,.05)&&To.Equals(Jump.To,.05))return true;
+    return false;
+}
+
+struct FNode
+{
+    FVector P;
+    uint32 Cell;
+    int Next;
+    int Links[8];
+    int Prev=INDEX_NONE;
+    double Cost=MAX_dbl;
+    int Clearance=10;
+    bool Blocked=false,Terrain=false;
+    FVector2f Grade=FVector2f::ZeroVector;
+};
+
+struct FGrid
+{
+    int SampleLimit=MaxSamples;
+    TMap<FIntPoint,int> Columns;
+    TArray<FNode> Nodes;
+    bool Valid=true;
+    static constexpr int DX[]={1,0,-1,0,1,-1,-1,1},DY[]={0,1,0,-1,1,1,-1,-1};
+
+    template<class F> void Scan(const FBox2D& Box,F Visit)
+    {
+        if(!Valid||Box.GetSize().GetMax()>128.){Valid=false;return;}
+        const int X0=FMath::CeilToInt(Box.Min.X/Pitch),X1=FMath::FloorToInt(Box.Max.X/Pitch);
+        const int Y0=FMath::CeilToInt(Box.Min.Y/Pitch),Y1=FMath::FloorToInt(Box.Max.Y/Pitch);
+        for(int Y=Y0;Y<=Y1;++Y)for(int X=X0;X<=X1;++X)Visit(FIntPoint(X,Y),FVector2D(X*Pitch,Y*Pitch));
+    }
+
+    void Floor(uint32 Cell,FVector A,FVector B,FVector C)
+    {
+        const FVector N=FVector::CrossProduct(B-A,C-A).GetSafeNormal();
+        if(N.Z<ACEPluginTerrain::WalkableZ)return;
+        FBox2D Box(ForceInit);
+        Box+=FVector2D(A);Box+=FVector2D(B);Box+=FVector2D(C);
+        Scan(Box.ExpandBy(.001),[&](FIntPoint XY,FVector2D P)
+        {
+            const FVector2D U(A),V(B),W(C);
+            if(((V-U)^(P-U))<-.005||((W-V)^(P-V))<-.005||((U-W)^(P-W))<-.005)return;
+            const double Z=A.Z-((P.X-A.X)*N.X+(P.Y-A.Y)*N.Y)/N.Z;
+            int& Head=Columns.FindOrAdd(XY,INDEX_NONE);
+            for(int I=Head;I>=0;I=Nodes[I].Next)if(FMath::Abs(Nodes[I].P.Z-Z)<.02)return;
+            if(Nodes.Num()>=SampleLimit){Valid=false;return;}
+            Head=Nodes.Add(FNode{FVector(P,Z),Cell,Head,{}});
+            Nodes[Head].Grade=FVector2f(-N.X/N.Z,-N.Y/N.Z);
+        });
+    }
+
+    // Stamp vertical spans only where they intersect a standing player.
+    // A lintel, upper floor or low stair riser must not seal an opening.
+    void Obstacle(FVector2D A,FVector2D B,double Low,double High,double Padding=0.)
+    {
+        const double R=Radius+Padding;
+        FBox2D Box(A,A);Box+=B;
+        Scan(Box.ExpandBy(R),[&](FIntPoint XY,FVector2D P)
+        {
+            const int* Head=Columns.Find(XY);
+            if(!Head)return;
+            const FVector2D Hit(FMath::ClosestPointOnSegment(FVector(P,0),FVector(A,0),FVector(B,0)));
+            const double DistSq=FVector2D::DistSquared(P,Hit);
+            if(DistSq>R*R)return;
+            for(int I=*Head;I>=0;I=Nodes[I].Next)
+            {
+                auto& S=Nodes[I];
+                if(S.Blocked||High<=S.P.Z+Step+.01||Low>=S.P.Z+Height)continue;
+                // Measure the last stair lip where the foot meets the slope.
+                const double Rise=FMath::Clamp(double(FVector2D(S.Grade)|(Hit-P)),0.,Step);
+                if(High<=S.P.Z+Step+Rise+.01)continue;
+                // At an archway only the crown of the head reaches full
+                // height. A square clearance box rejects walkable doorways.
+                const double Cap=Low-(S.P.Z+Height-Radius);
+                if(Cap>0&&DistSq>FMath::Square(Padding+FMath::Sqrt(FMath::Max(0.,Radius*Radius-Cap*Cap))))continue;
+                S.Blocked=true;
+            }
+        });
+    }
+
+    void Face(uint32 Cell,const TArray<FVector>& V,bool Floors)
+    {
+        if(V.Num()<3)return;
+        const FVector N=FVector::CrossProduct(V[1]-V[0],V[2]-V[0]).GetSafeNormal();
+        if(Floors)
+        {
+            if(N.Z>=ACEPluginTerrain::WalkableZ)for(int I=2;I<V.Num();++I)Floor(Cell,V[0],V[I-1],V[I]);
+            return;
+        }
+        if(N.Z>=ACEPluginTerrain::WalkableZ||N.IsNearlyZero())return;
+        // Slice sloping wall edges at short intervals so a stairway doesn't
+        // inherit the highest point of the entire wall along its length.
+        double Low=V[0].Z,High=Low;
+        for(const auto& P:V){Low=FMath::Min(Low,P.Z);High=FMath::Max(High,P.Z);}
+        if(High-Low>128.){Valid=false;return;}
+        // Short, sloping lintel faces need a finer vertical bound.
+        const double SliceHeight=High-Low<1.25?.05:.25;
+        for(double Z=Low;Z<=High;Z+=SliceHeight)
+        {
+            TArray<FVector2D,TInlineAllocator<8>> Slice;
+            for(int I=0;I<V.Num();++I)
+            {
+                const auto A=V[I],B=V[(I+1)%V.Num()];
+                if(A.Z>=Z&&A.Z<=Z+SliceHeight)Slice.Add(FVector2D(A));
+                for(double Cut:{Z,Z+SliceHeight})if((A.Z<Cut&&B.Z>Cut)||(B.Z<Cut&&A.Z>Cut))
+                    Slice.Add(FVector2D(FMath::Lerp(A,B,(Cut-A.Z)/(B.Z-A.Z))));
+            }
+            for(int I=1;I<Slice.Num();++I)Obstacle(Slice[0],Slice[I],Z,FMath::Min(Z+SliceHeight,High));
+        }
+    }
+
+    // A shaft has connected cells but no walkable samples between the lip and
+    // the floor. Only connect downwards, across the actual open side of a floor.
+    void LinkJumps(uint32 Block)
+    {
+        auto FloorAt=[&](FVector Point)->int
+        {
+            if(const auto* Head=Columns.Find(FIntPoint(FMath::RoundToInt(Point.X/Pitch),FMath::RoundToInt(Point.Y/Pitch))))
+                for(int I=*Head;I>=0;I=Nodes[I].Next)
+                    if(!Nodes[I].Blocked&&Nodes[I].P.Equals(Point,.05))return I;
+            return INDEX_NONE;
+        };
+        for(const auto& Jump:Crossings)if(Jump.Block==Block)
+        {
+            const int From=FloorAt(Jump.From),To=FloorAt(Jump.To);
+            if(From>=0&&To>=0)Jumps.Add(From,To);
+        }
+    }
+    TMap<int,int> Jumps;
+
+    // Never match a landing by XY through a ceiling or a closed wall.
+    void LinkLandings(const TMap<uint32,FACEDatEnvCell>& Rooms)
+    {
+        for(auto& S:Nodes)if(!S.Blocked&&S.Clearance==1)
+        {
+            for(int D=0;D<4;++D)if(S.Links[D]<0&&S.Links[(D+2)%4]>=0)
+            {
+                const FIntPoint Origin(FMath::RoundToInt(S.P.X/Pitch),FMath::RoundToInt(S.P.Y/Pitch));
+                int Best=INDEX_NONE;
+                for(int K=1;K<=6;++K)
+                {
+                    const auto* Head=Columns.Find(Origin+FIntPoint(DX[D]*K,DY[D]*K));
+                    if(!Head)continue;
+                    bool Stop=false;
+                    for(int J=*Head;J>=0;J=Nodes[J].Next)
+                    {
+                        const auto& T=Nodes[J];
+                        const double Down=S.P.Z-T.P.Z;
+                        if(Down< -Height)continue;
+                        if(Down<=Step){Stop=true;break;}
+                        if(Down>12.1||T.Blocked||T.Clearance<2||K<3||T.Links[D]<0)continue;
+                        if(Best>=0&&Nodes[Best].P.Z>=T.P.Z)continue;
+                        // Follow only the short, vertical chain of cells inside
+                        // this shaft. No sideways hops into adjacent corridors.
+                        TArray<uint32,TInlineAllocator<16>> Cells{S.Cell};
+                        for(int I=0;I<Cells.Num()&&I<12&&!Cells.Contains(T.Cell);++I)
+                        {
+                            const auto* Room=Rooms.Find(Cells[I]);
+                            if(!Room)continue;
+                            for(auto& P:Room->CellPortals)
+                            {
+                                const auto Id=(S.Cell&0xffff0000u)|P.OtherCellId;
+                                const auto* Next=Rooms.Find(Id);
+                                if(Next&&!P.IsOutsidePortal()&&Next->Origin.Z<=Room->Origin.Z+.1&&
+                                    FMath::Abs(Next->Origin.X-T.P.X)<=6.&&FMath::Abs(Next->Origin.Y-T.P.Y)<=6.)
+                                    Cells.AddUnique(Id);
+                            }
+                        }
+                        if(Cells.Contains(T.Cell))Best=J;
+                    }
+                    if(Stop)break;
+                    if(Best>=0){S.Links[D]=Best;break;}
+                }
+            }
+        }
+    }
+
+    void Link(const TMap<uint32,FACEDatEnvCell>& Rooms,bool Bridges=false)
+    {
+        TArray<int> Queue;
+        for(int I=0;I<Nodes.Num();++I)
+        {
+            auto& S=Nodes[I];
+            if(S.Blocked)continue;
+            const auto& Portals=Rooms.FindChecked(S.Cell).CellPortals;
+            for(int D=0;D<8;++D)
+            {
+                S.Links[D]=INDEX_NONE;
+                const FIntPoint XY(FMath::RoundToInt(S.P.X/Pitch)+DX[D],FMath::RoundToInt(S.P.Y/Pitch)+DY[D]);
+                if(const auto* Head=Columns.Find(XY))for(int J=*Head;J>=0;J=Nodes[J].Next)
+                {
+                    const auto& T=Nodes[J];
+                    // A continuous terrain slope is not a stair step. Half a
+                    // metre horizontally can climb more than half a metre on
+                    // a walkable triangle (especially on a diagonal).
+                    constexpr double FloorZ=ACEPluginTerrain::WalkableZ;
+                    const double Rise=S.Terrain&&T.Terrain?
+                        Pitch*FMath::Sqrt((D<4?1.:2.)*(1./(FloorZ*FloorZ)-1.)):Step;
+                    if(T.Blocked)continue;
+                    if(FMath::Abs(S.P.Z-T.P.Z)>Rise+.001)
+                    {
+                        const auto& Low=S.P.Z<T.P.Z?S:T;
+                        const auto& High=S.P.Z<T.P.Z?T:S;
+                        const double Uphill=FVector2D(Low.Grade)|FVector2D(High.P-Low.P);
+                        if(Uphill<=0.||High.P.Z-Low.P.Z>Step+Uphill+.001)continue;
+                    }
+                    // A narrow entrance connector can fall between samples.
+                    // Stairs can also be owned by the room under the landing.
+                    if(T.Cell!=S.Cell&&!Portals.ContainsByPredicate([&](const auto& Door)
+                    {
+                        if(Door.OtherCellId==uint16(T.Cell))return true;
+                        const auto* Middle=Rooms.Find((S.Cell&0xffff0000u)|Door.OtherCellId);
+                        return Middle&&Middle->CellPortals.ContainsByPredicate([&](const auto& Exit)
+                            {
+                                if(Exit.OtherCellId==uint16(T.Cell))return true;
+                                // A bridge deck can belong to the cells below it
+                                // on BOTH ends. Require the two rooms above the
+                                // samples to share a physical portal (Bellig).
+                                if(!Bridges||Exit.IsOutsidePortal()||FMath::Abs(Middle->Origin.Z-S.P.Z)>.05)return false;
+                                const auto* Deck=Rooms.Find((S.Cell&0xffff0000u)|Exit.OtherCellId);
+                                return Deck&&FMath::Abs(Deck->Origin.Z-T.P.Z)<.05&&
+                                    Deck->CellPortals.ContainsByPredicate([&](const auto& Dst)
+                                        {return !Dst.IsOutsidePortal()&&Dst.OtherCellId==uint16(T.Cell);});
+                            });
+                    }))continue;
+                    S.Links[D]=J;break;
+                }
+                if(S.Links[D]<0)S.Clearance=1;
+            }
+            if(S.Clearance==1)Queue.Add(I);
+        }
+        // Multi-source distance to walls, props and unsupported edges. Prefer
+        // the middle of a passage, but retain tight paths when necessary.
+        for(int I=0;I<Queue.Num();++I)
+        {
+            const auto& S=Nodes[Queue[I]];
+            for(int J:S.Links)if(J>=0&&Nodes[J].Clearance>S.Clearance+1)
+            {Nodes[J].Clearance=S.Clearance+1;Queue.Add(J);}
+        }
+    }
+
+    bool Solve(FVector From,FVector2D To,uint32 Goal,TArray<FVector>& Path,TOptional<double> TargetZ={},bool Overland=false)
+    {
+        int Start=INDEX_NONE,End=INDEX_NONE;
+        // A character pushed into the lip of a cliff may be standing on the
+        // boundary of a non-walkable triangle. Escape on the same elevation.
+        const double RadiusSq=Overland?FMath::Min(24.*24.,FVector2D::DistSquared(FVector2D(From),To)*.49):9.;
+        double Near=Overland?4.:1.,Far=RadiusSq;
+        for(int I=0;I<Nodes.Num();++I)
+        {
+            const auto& S=Nodes[I];if(S.Blocked)continue;
+            const double A=FVector::DistSquared(S.P,From);
+            if(A<Near&&FMath::Abs(S.P.Z-From.Z)<=Step+.05){Near=A;Start=I;}
+            const double B=FVector2D::DistSquared(FVector2D(S.P),To);
+            if(B<Far&&S.Cell==Goal&&(!TargetZ||FMath::Abs(S.P.Z-TargetZ.GetValue())<1.5)){Far=B;End=I;}
+        }
+        if(Start<0||End<0)return false;
+        struct FVisit{int Id;double Cost,Estimate;bool operator<(const FVisit& Other)const{return Estimate<Other.Estimate;}};
+        TArray<FVisit> Open;
+        Nodes[Start].Cost=0;
+        Open.HeapPush(FVisit{Start,0,0});
+        while(!Open.IsEmpty())
+        {
+            FVisit V;Open.HeapPop(V,EAllowShrinking::No);
+            const auto& S=Nodes[V.Id];
+            if(V.Cost>S.Cost)continue;
+            if(V.Id==End)break;
+            if(!Jumps.IsEmpty())if(const int* Id=Jumps.Find(V.Id))
+            {
+                auto& T=Nodes[*Id];
+                const double Cost=S.Cost+FVector::Distance(S.P,T.P)+8.;
+                if(Cost<T.Cost)
+                {
+                    T.Cost=Cost;T.Prev=V.Id;
+                    Open.HeapPush(FVisit{*Id,Cost,Cost+FVector::Distance(T.P,Nodes[End].P)});
+                }
+            }
+            for(int D=0;D<8;++D)
+            {
+                const int J=S.Links[D];if(J<0)continue;
+                if(D>=4&&(S.Links[D-4]<0||S.Links[(D-3)%4]<0))continue;
+                auto& T=Nodes[J];
+                const double Cost=S.Cost+FVector::Distance(S.P,T.P)*(1.+4./(T.Clearance*T.Clearance));
+                if(Cost>=T.Cost)continue;
+                T.Cost=Cost;T.Prev=V.Id;
+                Open.HeapPush(FVisit{J,Cost,Cost+FVector::Distance(T.P,Nodes[End].P)});
+            }
+        }
+        if(Nodes[End].Cost==MAX_dbl)
+        {
+            // A portal can have a solid plinth or an enclosed centre. Use
+            // only a reachable approach on the same floor in its own cell.
+            End=INDEX_NONE;Far=RadiusSq;
+            for(int I=0;I<Nodes.Num();++I)
+            {
+                const auto& S=Nodes[I];
+                if(S.Cell!=Goal||S.Cost==MAX_dbl||(TargetZ&&FMath::Abs(S.P.Z-TargetZ.GetValue())>=1.5))continue;
+                const double D=FVector2D::DistSquared(FVector2D(S.P),To);
+                if(D<Far){Far=D;End=I;}
+            }
+            if(End==INDEX_NONE)return false;
+        }
+        // Collapse straight runs only. Keep every bend and change of grade
+        // checked by the search, including the approach to the final doorway.
+        for(int At=End;At!=Start;At=Nodes[At].Prev)
+        {
+            const auto P=Nodes[At].P;
+            if(!Jumps.IsEmpty()&&Jumps.FindRef(Nodes[At].Prev,INDEX_NONE)==At)
+            {
+                Path.Add(P);Path.Add(Nodes[Nodes[At].Prev].P);continue;
+            }
+            if(!Path.IsEmpty()&&Path.Last()==P)continue;
+            if(Path.IsEmpty()||!(Path.Last()-P).GetSafeNormal().Equals((P-Nodes[Nodes[At].Prev].P).GetSafeNormal(),.01))Path.Add(P);
+        }
+        Algo::Reverse(Path);
+        // Eight-direction searches can alternate short diagonals with
+        // straight steps on an otherwise empty hillside. Skip those bends
+        // only on clear terrain with room to steer, never at a doorway.
+        if(Overland&&Path.Num()>1)
+        {
+            auto Clear=[&](FVector A,FVector B)
+            {
+                const int Count=FMath::CeilToInt(FVector::Distance(A,B)/(Pitch*.5));
+                for(int I=0;I<=Count;++I)
+                {
+                    const auto P=FMath::Lerp(A,B,double(I)/FMath::Max(1,Count));
+                    const auto* Head=Columns.Find(FIntPoint(FMath::RoundToInt(P.X/Pitch),FMath::RoundToInt(P.Y/Pitch)));
+                    if(!Head)return false;
+                    const auto& S=Nodes[*Head];
+                    if(!S.Terrain||S.Blocked||S.Clearance<3||FMath::Abs(P.Z-S.P.Z)>.55)return false;
+                }
+                return true;
+            };
+            FVector Anchor=From;
+            int Write=0;
+            for(int I=0;I<Path.Num();++I)
+            {
+                if(I+1<Path.Num()&&Clear(Anchor,Path[I+1]))continue;
+                Anchor=Path[I];Path[Write++]=Anchor;
+            }
+            Path.SetNum(Write,EAllowShrinking::No);
+        }
+        return true;
+    }
+};
+
+template<class T,class F> static void Faces(FGrid& Grid,const T& Geometry,uint32 Id,bool Floors,F Transform)
+{
+    TArray<FVector> V;
+    for(uint16 Index:Geometry.PhysicsCollisionPolyIds)
+    {
+        const auto* Face=Geometry.PhysicsPolygons.Find(Index);if(!Face)continue;
+        V.Reset();
+        for(auto Vertex:Face->VertexIds)
+            if(const auto* P=Geometry.Vertices.Find(uint16(Vertex)))V.Add(Transform(P->Origin));
+        if(V.Num()==Face->VertexIds.Num())Grid.Face(Id,V,Floors);
+    }
+}
+
+struct FRoomReader
+{
+    UACEDatSubsystem* Dat;
+    TMap<uint32,FACEDatEnvironment> Environments;
+    TMap<uint32,FACEDatGfxObj> Models;
+    TMap<uint32,FACEDatSetupModel> Setups;
+    explicit FRoomReader(UACEDatSubsystem* In):Dat(In){}
+
+    template<class T> const T* Read(uint32 Id,TMap<uint32,T>& Cache,bool(*Parse)(FACEDatCursor&,T&))
+    {
+        if(auto* Cached=Cache.Find(Id))return Cached;
+        TArray<uint8> Blob;
+        if(!Dat->GetPortalDat()->ReadFile(Id,Blob))return nullptr;
+        FACEDatCursor Cursor(Blob);
+        T Value;
+        return Parse(Cursor,Value)?&Cache.Add(Id,MoveTemp(Value)):nullptr;
+    }
+
+    const FACEDatCellStruct* Structure(const FACEDatEnvCell& Room)
+    {
+        auto* Env=Read(Room.EnvironmentId,Environments,ACEDatUnpack::UnpackEnvironment);
+        return Env?Env->Cells.Find(Room.CellStructure):nullptr;
+    }
+
+    void Props(FGrid& Grid,const FACEDatEnvCell& Room,uint32 Id,bool Floors)
+    {
+        for(const auto& Obj:Room.StaticObjects)
+        {
+            auto World=[&](FVector3f V){return FVector(Obj.Orientation.RotateVector(V)+Obj.Origin);};
+            if((Obj.Id>>24)==1)
+            {
+                if(auto* Gfx=Read(Obj.Id,Models,ACEDatUnpack::UnpackGfxObj))Faces(Grid,*Gfx,Id,Floors,World);
+                continue;
+            }
+            if((Obj.Id>>24)!=2)continue;
+            TArray<FACEDatCollisionShape> Shapes;bool BSP=false;
+            if(!Dat->GetSetupCollisionShapes(Obj.Id,Shapes,BSP))continue;
+            if(!Floors)for(const auto& Shape:Shapes)
+            {
+                const FVector C=World(Shape.Origin);
+                const double Bottom=Shape.Height>0?C.Z:C.Z-Shape.Radius;
+                const double Top=C.Z+(Shape.Height>0?Shape.Height:Shape.Radius);
+                Grid.Obstacle(FVector2D(C),FVector2D(C),Bottom,Top,Shape.Radius);
+            }
+            if(!BSP)continue;
+            const auto* Setup=Read(Obj.Id,Setups,ACEDatUnpack::UnpackSetupModel);
+            if(!Setup)continue;
+            for(int I=0;I<Setup->Parts.Num();++I)
+            {
+                const auto* Part=Read(Setup->Parts[I],Models,ACEDatUnpack::UnpackGfxObj);
+                if(!Part)continue;
+                Faces(Grid,*Part,Id,Floors,[&](FVector3f V)
+                {
+                    if(Setup->DefaultScale.IsValidIndex(I))V*=Setup->DefaultScale[I];
+                    if(Setup->DefaultPlacementFrames.IsValidIndex(I))V=Setup->DefaultPlacementFrames[I].TransformPosition(V);
+                    return World(V);
+                });
+            }
+        }
+    }
+};
+
+bool Find(UACEDatSubsystem* Dat,uint32 Start,FVector From,uint32 Goal,FVector2D To,TArray<FVector>& Path,bool AllowDescent)
+{
+    Path.Reset();
+    if(!Dat||!Dat->IsCellReady()||!Dat->GetPortalDat()||uint16(Start)<256||uint16(Goal)<256||
+        (Start>>16)!=(Goal>>16)||From.ContainsNaN()||To.ContainsNaN())return false;
+    FRoomReader Reader(Dat);
+    TMap<uint32,uint32> Parent;
+    TMap<uint32,FACEDatEnvCell> Rooms;
+    TArray<uint32> Queue{Start};Parent.Add(Start,Start);
+    const uint32 Block=Start&0xffff0000u;
+    // Include vertical connections here. A ramp may be a static setup
+    // attached to the lower cell. Only sampled physical floors can make
+    // those connections traversable in the detailed search below.
+    // The Ancient Caves and Dark Spiral have more than 1,024 cells.
+    // Keep detailed floor sampling limited to the corridor below.
+    const int CellLimit=AllowDescent?4096:1024;
+    for(int I=0;I<Queue.Num()&&I<CellLimit;++I)
+    {
+        const uint32 Id=Queue[I];
+        auto& Room=Rooms.Add(Id);
+        if(!Dat->LoadEnvCell(Id,Room))continue;
+        if(Id==Goal)break;
+        for(const auto& Door:Room.CellPortals)
+        {
+            const auto Next=Block|Door.OtherCellId;
+            if(Door.IsOutsidePortal()||Door.OtherCellId<256||Parent.Contains(Next))continue;
+            Parent.Add(Next,Id);Queue.Add(Next);
+        }
+    }
+    if(!Rooms.Contains(Goal))return false;
+    TArray<uint32> Region;
+    for(uint32 At=Goal;;At=Parent.FindChecked(At))
+    {
+        Region.AddUnique(At);
+        for(const auto& Door:Rooms.FindChecked(At).CellPortals)
+            if(!Door.IsOutsidePortal()&&Door.OtherCellId>=256)Region.AddUnique(Block|Door.OtherCellId);
+        if(At==Start)break;
+    }
+    auto Search=[&]()
+    {
+        FGrid Grid;
+        if(AllowDescent)Grid.SampleLimit=MaxSamples*3;
+        for(bool Floors:{true,false})for(uint32 Id:Region)
+        {
+            if(!Grid.Valid)return false;
+            if(!Rooms.Contains(Id))Dat->LoadEnvCell(Id,Rooms.Add(Id));
+            const auto& Room=Rooms.FindChecked(Id);
+            const auto* Shape=Reader.Structure(Room);if(!Shape)continue;
+            Faces(Grid,*Shape,Id,Floors,[&](FVector3f V){return FVector(Room.Orientation.RotateVector(V)+Room.Origin);});
+            Reader.Props(Grid,Room,Id,Floors);
+        }
+        if(!Grid.Valid)return false;
+        // These three shortcuts require master keys or lockpicking.
+        // No quest key opens them. Route around their actual thresholds.
+        if(Block==0x644a0000)for(auto& Node:Grid.Nodes)
+        {
+            if(FMath::Abs(Node.P.Z+12.)>1.)continue;
+            for(FVector2D Lock:{FVector2D(120,-75.26),FVector2D(124.75,-80),FVector2D(160.01,-74.57)})
+                if(FVector2D::DistSquared(FVector2D(Node.P),Lock)<4.)Node.Blocked=true;
+        }
+        Grid.Link(Rooms,AllowDescent);
+        if(AllowDescent){Grid.LinkLandings(Rooms);Grid.LinkJumps(Block>>16);}
+        return Grid.Solve(From,To,Goal,Path);
+    };
+    if(Search())return true;
+    // The shortest cell chain can lead straight across an open atrium.
+    // Look for a detour via nearby stairwells without permitting a drop.
+    const int Original=Region.Num();
+    int First=0;
+    for(int Ring=0;Ring<8&&Region.Num()<512;++Ring)
+    {
+        const int Last=Region.Num();
+        for(int I=First;I<Last;++I)
+        {
+            const uint32 Id=Region[I];
+            if(!Rooms.Contains(Id))Dat->LoadEnvCell(Id,Rooms.Add(Id));
+            for(const auto& Door:Rooms.FindChecked(Id).CellPortals)
+                if(!Door.IsOutsidePortal()&&Door.OtherCellId>=256)Region.AddUnique(Block|Door.OtherCellId);
+        }
+        if(Last==Region.Num())break;
+        First=Last;
+    }
+    if(Region.Num()>Original&&Search())return true;
+    if(!AllowDescent)return false;
+    // Some portal destinations reference a neighbouring room. The live
+    // position may be in an adjoining wing outside the shortest cell chain.
+    const auto Info=Dat->GetLandblockInfo(Block);
+    if(!Info||Info->NumCells>1024)return false;
+    Region.Reset();
+    for(uint32 I=0;I<Info->NumCells;++I)Region.Add(Block|(0x100+I));
+    return Search();
+}
+
+// A plateau can require walking away from the goal for more than the
+// detailed search margin. Look ahead over resident landblocks, then let
+// the half-metre search check walls and props along the next section.
+static FVector2D TerrainAim(UACEDatSubsystem* Dat,uint32 Cell,FVector2D From,FVector2D To,TOptional<FVector2D> Objective)
+{
+    constexpr int Limit=48,Side=2*Limit+1,Center=Side*Limit+Limit;
+    constexpr double Spacing=4.;
+    auto Sample=[&](FVector2D P,float& HeightAc)
+    {
+        const int DX=FMath::FloorToInt(P.X/192.),DY=FMath::FloorToInt(P.Y/192.);
+        const int X=int(Cell>>24)+DX,Y=int((Cell>>16)&255)+DY;
+        if(X<0||X>255||Y<0||Y>255)return false;
+        const auto* Mesh=Dat->FindLandblockMesh((uint32(X)<<24)|(uint32(Y)<<16));
+        FVector N;
+        return Mesh&&Mesh->BlockWaterType!=2&&FACELandblockMeshBuilder::SampleHeightAc(
+            *Mesh,P.X-192.*DX,P.Y-192.*DY,HeightAc,&N)&&N.Z>=ACEPluginTerrain::WalkableZ;
+    };
+    const double Length=FVector2D::Distance(From,To);
+    if(Length<12.)return To;
+    const auto Direction=(To-From)/Length;
+    bool Clear=true;
+    for(double D=2.;D<Length;D+=2.)
+    {
+        float H;
+        if(!Sample(From+Direction*D,H)){Clear=false;break;}
+    }
+    if(Clear)return To;
+    // The local walking segment can end just short of a ridge. Compare
+    // passes against the real destination. Projecting every 72 m segment
+    // out to 176 m made the preferred pass flip sides on every replan.
+    const auto Goal=From+(Objective.Get(To)-From).GetClampedToMaxSize(176.);
+    auto At=[&](int Id){return From+FVector2D(Id%Side-Limit,Id/Side-Limit)*Spacing;};
+    struct FStep {int Prev=-1,Depth=0;float HeightAc=0;bool Seen=false;};
+    TArray<FStep> Steps;Steps.SetNum(Side*Side);
+    TArray<int> Open{Center};Steps[Center].Seen=true;
+    Sample(From,Steps[Center].HeightAc);
+    int Best=Center;
+    double Nearest=FVector2D::DistSquared(Goal,From);
+    for(int I=0;I<Open.Num();++I)
+    {
+        const int Id=Open[I];
+        for(const int Offset:{1,-1,Side,-Side})
+        {
+            const int Next=Id+Offset;
+            if(!Steps.IsValidIndex(Next)||Steps[Next].Seen||FMath::Abs(Next%Side-Id%Side)>1)continue;
+            auto& S=Steps[Next];
+            if(!Sample(At(Next),S.HeightAc)){S.Seen=true;continue;}
+            float Mid;
+            if(!Sample((At(Id)+At(Next))*.5,Mid)||FMath::Abs(S.HeightAc-Steps[Id].HeightAc)>Spacing*1.13)continue;
+            S.Seen=true;S.Prev=Id;S.Depth=Steps[Id].Depth+1;Open.Add(Next);
+            const double D=FVector2D::DistSquared(At(Next),Goal);
+            if(D<Nearest){Nearest=D;Best=Next;}
+        }
+        if(Nearest<Spacing*Spacing)break;
+    }
+    if(Best==Center)return To;
+    // Limit distance along the pass, not across the ridge. A close point
+    // on the far side may require leaving the detailed grid to get there.
+    // At most 48m of cardinal steps fits its 24m margin on both sides.
+    while(Steps[Best].Depth*Spacing>48.)Best=Steps[Best].Prev;
+    return At(Best);
+}
+
+bool Approach(UACEDatSubsystem* Dat,uint32 Cell,FVector From,FVector2D To,TOptional<double> TargetZ,TArray<FVector>& Path,bool Overland,bool* Loading,TOptional<FVector2D> Objective,uint32 TargetCell)
+{
+    if(Loading)*Loading=false;
+    Path.Reset();
+    if(!Dat||!Dat->IsCellReady()||!Dat->GetPortalDat()||From.ContainsNaN()||To.ContainsNaN()||
+        FVector2D::Distance(FVector2D(From),To)>80.)return false;
+    // An interior may be well below its landblock (the tower shaft is
+    // twenty metres beneath the ground). Try that room's DAT floor first
+    // instead of waiting for, or snapping to, the exterior terrain.
+    if(!Overland&&uint16(Cell)>=256&&Cell==TargetCell&&TargetZ)
+    {
+        if(Find(Dat,Cell,From,TargetCell,To,Path)&&
+            FMath::Abs((Path.IsEmpty()?From:Path.Last()).Z-TargetZ.GetValue())<1.5)return true;
+        Path.Reset();
+    }
+    if(Overland)To=TerrainAim(Dat,Cell,FVector2D(From),To,Objective);
+    FBox2D Region(ForceInit);Region+=FVector2D(From);Region+=To;
+    Region=Region.ExpandBy(Overland?24.:12.);
+    const uint32 Block=Cell&0xffff0000u;
+    FGrid Grid;
+    FRoomReader Reader(Dat);
+    // Place samples in the starting block's frame even if a short approach
+    // crosses a landblock seam. Terrain and housing share physical edges.
+    TMap<uint32,FACEDatEnvCell> Local;
+    Local.Add(Block);
+    for(int DX=-1;DX<=1;++DX)for(int DY=-1;DY<=1;++DY)
+    {
+        const int X=int(Block>>24)+DX,Y=int((Block>>16)&255)+DY;
+        if(X<0||Y<0||X>255||Y>255)continue;
+        const uint32 LB=(uint32(X)<<24)|(uint32(Y)<<16);
+        const FVector2D Shift(DX*192.,DY*192.);
+        const FBox2D Bounds(Shift,Shift+FVector2D(192,192));
+        if(!Region.Intersect(Bounds))continue;
+        const auto* Terrain=Dat->FindLandblockMesh(LB);
+        if(!Terrain)
+        {
+            Dat->RequestLandblockMesh(LB);
+            if(Bounds.IsInsideOrOn(To)||LB==Block)
+            {
+                if(Loading)*Loading=true;
+                return false;
+            }
+            continue;
+        }
+        if(Terrain->BlockWaterType==2)continue;
+        // At a water boundary the reported feet can still be on the land
+        // plane while the walk grid already uses the submerged contact.
+        // Resolve just that start sample, without widening the step tolerance
+        // for cliffs or changing the character's actual position.
+        if(LB==Block&&uint16(Cell)<256)
+        {
+            float PlaneZ=0;
+            const float Depth=FACELandblockMeshBuilder::GetWaterDepthAc(*Terrain,From.X,From.Y);
+            if(Depth>0 && FACELandblockMeshBuilder::SampleHeightAc(*Terrain,From.X,From.Y,PlaneZ)
+                && FMath::Abs(From.Z-PlaneZ)<.05)
+                From.Z=PlaneZ-Depth;
+        }
+        Grid.Scan(Region.Overlap(Bounds),[&](FIntPoint XY,FVector2D P)
+        {
+            const auto UV=P-Shift;
+            if(UV.X<0||UV.Y<0||UV.X>=192.||UV.Y>=192.)return;
+            float H=0;FVector N;
+            if(!FACELandblockMeshBuilder::SampleHeightAc(*Terrain,UV.X,UV.Y,H,&N)||
+                N.Z<ACEPluginTerrain::WalkableZ)return;
+            // As in ValidateWalkable, actors wade below the water plane.
+            H-=FACELandblockMeshBuilder::GetWaterDepthAc(*Terrain,UV.X,UV.Y);
+            FNode Sample{FVector(P,H),Block,INDEX_NONE,{}};
+            Sample.Terrain=true;
+            Grid.Columns.Add(XY,Grid.Nodes.Add(Sample));
+        });
+        const auto Info=Dat->GetLandblockInfo(LB);
+        if(!Info)continue;
+        const FVector3f Offset(float(Shift.X),float(Shift.Y),0.f);
+        auto Nearby=[&](FVector3f O){return Region.ExpandBy(22.).IsInside(FVector2D(FVector(O+Offset)));};
+        for(const auto& Prop:Info->Objects)if(Nearby(Prop.Origin))
+            Local.FindChecked(Block).StaticObjects.Add(FACEDatStab{Prop.Id,Prop.Origin+Offset,Prop.Orientation});
+        TArray<uint16> BuildingCells;
+        for(const auto& B:Info->Buildings)if(Nearby(B.Origin))
+        {
+            Local.FindChecked(Block).StaticObjects.Add(FACEDatStab{B.ModelId,B.Origin+Offset,B.Orientation});
+            for(uint16 Id:B.PortalCellIds)if(Id>=256&&Id!=65535)BuildingCells.AddUnique(Id);
+        }
+        for(int I=0;I<BuildingCells.Num()&&I<512;++I)
+        {
+            FACEDatEnvCell Room;
+            if(!Dat->LoadEnvCell(LB|BuildingCells[I],Room))continue;
+            for(const auto& Door:Room.CellPortals)
+                if(!Door.IsOutsidePortal()&&Door.OtherCellId>=256)BuildingCells.AddUnique(Door.OtherCellId);
+            const auto* Shape=Reader.Structure(Room);if(!Shape)continue;
+            Room.Origin+=Offset;
+            for(auto Prop:Room.StaticObjects)
+            {Prop.Origin+=Offset;Local.FindChecked(Block).StaticObjects.Add(Prop);}
+            Room.StaticObjects.Reset();
+            Local.Add(LB|BuildingCells[I],MoveTemp(Room));
+        }
+    }
+    for(bool Floors:{true,false})
+    {
+        for(const auto& Pair:Local)if(Pair.Key!=Block)
+        {
+            const auto& Room=Pair.Value;
+            const auto* Shape=Reader.Structure(Room);if(!Shape)continue;
+            Faces(Grid,*Shape,Block,Floors,[&](FVector3f V){return FVector(Room.Orientation.RotateVector(V)+Room.Origin);});
+        }
+        Reader.Props(Grid,Local.FindChecked(Block),Block,Floors);
+    }
+    if(!Grid.Valid)return false;
+    Grid.Link(Local);
+    // Keep the broken exterior staircase out of ordinary overland searches.
+    if(Block==0x709d0000&&TargetZ&&*TargetZ>250.)Grid.LinkJumps(0x709d);
+    if(Grid.Solve(From,To,Block,Path,TargetZ,Overland))return true;
+    // Below-grade entrances can overlap the exterior model. A wall on the
+    // surface must not close an underground ramp. Join the two searches
+    // only at an actual outside portal in the interior's room graph.
+    if(Overland||!TargetZ)return false;
+    const bool Exiting=uint16(Cell)>=256&&uint16(TargetCell)>0&&uint16(TargetCell)<=64;
+    const uint32 RoomCell=Exiting?Cell:TargetCell;
+    if(uint16(RoomCell)<256||!Local.Contains(RoomCell))return false;
+    const uint32 Interior=RoomCell&0xffff0000u;
+    const FVector Offset((int(Interior>>24)-int(Block>>24))*192.,
+        (int((Interior>>16)&255)-int((Block>>16)&255))*192.,0.);
+    auto Inside=[&](uint32 Start,FVector P,TArray<FVector>& Tail)
+    {
+        if(!Find(Dat,Start,P-Offset,TargetCell,To-FVector2D(Offset),Tail))return false;
+        for(auto& StepPoint:Tail)StepPoint+=Offset;
+        return FMath::Abs((Tail.IsEmpty()?P:Tail.Last()).Z-TargetZ.GetValue())<1.5;
+    };
+    if(!Exiting&&uint16(Cell)>=256&&Block==Interior)
+    {
+        TArray<FVector> Tail;
+        if(Inside(Cell,From,Tail)){Path=MoveTemp(Tail);return true;}
+    }
+    TArray<uint32> Neighbors{RoomCell};
+    for(int I=0;I<Neighbors.Num();++I)
+    {
+        const auto Id=Neighbors[I];
+        const auto& Room=Local.FindChecked(Id);
+        for(const auto& Portal:Room.CellPortals)
+        {
+            if(!Portal.IsOutsidePortal())
+            {
+                const uint32 Next=Interior|Portal.OtherCellId;
+                if(Portal.OtherCellId>=256&&Local.Contains(Next))Neighbors.AddUnique(Next);
+                continue;
+            }
+            const auto* Shape=Reader.Structure(Room);
+            const auto* Poly=Shape?Shape->Polygons.Find(Portal.PolygonId):nullptr;
+            if(!Poly)continue;
+            TArray<FVector,TInlineAllocator<8>> Corners;
+            double Low=MAX_dbl;
+            for(auto V:Poly->VertexIds)if(auto* Vertex=Shape->Vertices.Find(uint16(V)))
+            {
+                const auto World=FVector(Room.Orientation.RotateVector(Vertex->Origin)+Room.Origin);
+                Corners.Add(World);Low=FMath::Min(Low,World.Z);
+            }
+            FVector Threshold=FVector::ZeroVector;
+            int Count=0;
+            for(const auto& P:Corners)if(P.Z<=Low+Step){Threshold+=P;++Count;}
+            if(Count<2)continue;
+            Threshold/=Count;
+            // Search in travel order. The closest reachable point to a
+            // chest or NPC may be different from a valid starting sample.
+            TArray<FVector> Head,Tail;
+            if(Exiting)
+            {
+                if(!Find(Dat,Cell,From,Id,FVector2D(Threshold),Head))continue;
+            }
+            else if(!Inside(Id,Threshold,Tail))continue;
+            for(auto& Node:Grid.Nodes){Node.Cost=MAX_dbl;Node.Prev=INDEX_NONE;}
+            if(Exiting)
+            {
+                if(!Grid.Solve(Threshold,To,Block,Tail,TargetZ))continue;
+            }
+            else if(!Grid.Solve(From,FVector2D(Threshold),Block,Head,Threshold.Z))continue;
+            if(FVector::Distance(Head.IsEmpty()?From:Head.Last(),Threshold)>1.)continue;
+            Path=MoveTemp(Head);
+            Path.Add(Threshold);
+            Path.Append(Tail);
+            return true;
+        }
+    }
+    return false;
+}
+
+}

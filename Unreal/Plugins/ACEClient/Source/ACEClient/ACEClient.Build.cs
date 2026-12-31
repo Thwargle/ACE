@@ -55,6 +55,7 @@ public class ACEClient : ModuleRules
 		RuntimeDependencies.Add("$(PluginDir)/Docs/UI/Resolved/*.json", StagedFileType.NonUFS);
         // These are the shared policy, recipe and routing APIs. Optional plugin manifests and assets are downloaded.
         foreach (string file in new[] { "api.json", "legacy-plugins.xml", "LICENSE-Lua.txt", "LICENSE-VTClassic.txt",
+            "autoquest/portals.tsv", "autoquest/travel.tsv",
             "loot_rules.lua", "ucm/main.lua", "ucm/default.json", "ucm/monster-elements.json",
             "itemtools/main.lua", "itemtools/default.json", "autocraft/catalog.json", "autocraft/NOTICE.txt",
             "autocraft/LICENSE", "waypoint/MapRegions.xml", "waypoint/LICENSE_GOARROW.txt" })

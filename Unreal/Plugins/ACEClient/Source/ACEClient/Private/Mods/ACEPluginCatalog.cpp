@@ -66,7 +66,7 @@ TSharedPtr<FJsonObject> Json(const TArray<uint8>& Bytes)
 }
 bool NativePanel(const FString& Id)
 {
-    static const TSet<FString> Panels={TEXT("ucmmicro"),TEXT("looteditor"),TEXT("waypoint"),TEXT("actiondeck"),TEXT("autocraft"),TEXT("huntledger"),TEXT("supplyledger")};
+    static const TSet<FString> Panels={TEXT("ucmmicro"),TEXT("looteditor"),TEXT("waypoint"),TEXT("actiondeck"),TEXT("autocraft"),TEXT("autoquest"),TEXT("huntledger"),TEXT("supplyledger")};
     return Panels.Contains(Id);
 }
 int32 FileLimit(const FString& Path,const FString& OfficialId)
@@ -227,7 +227,7 @@ bool Install(UACEPluginSubsystem& Host,const FEntry& E,const TArray<uint8>& Pack
     if(!ValidId(E.Id)||Package.IsEmpty()||Package.Num()!=E.Bytes||Package.Num()>MaxPackageBytes||
         EVP_Digest(Package.GetData(),Package.Num(),Hash,&HashSize,EVP_sha256(),nullptr)!=1||HashSize!=32||!E.Digest.Equals(BytesToHex(Hash,HashSize),ESearchCase::IgnoreCase))return false;
     if(!Host.GetGameInstance()->GetSubsystem<UACEUpdateSubsystem>()->CanUseLobby()){Error=TEXT("Return to the account screen to install plugins.");return false;}
-    static const TSet<FString> OfficialIds={TEXT("ucm"),TEXT("ucmmicro"),TEXT("looteditor"),TEXT("autocraft"),TEXT("actiondeck"),TEXT("waypoint"),TEXT("supplyledger"),TEXT("huntledger"),TEXT("derethlens"),TEXT("foundry"),TEXT("thirdeye"),TEXT("itemtools")};
+    static const TSet<FString> OfficialIds={TEXT("ucm"),TEXT("ucmmicro"),TEXT("looteditor"),TEXT("autocraft"),TEXT("autoquest"),TEXT("actiondeck"),TEXT("waypoint"),TEXT("supplyledger"),TEXT("huntledger"),TEXT("derethlens"),TEXT("foundry"),TEXT("thirdeye"),TEXT("itemtools")};
     if(OfficialIds.Contains(E.Id)&&!IsOfficial(E)){Error=TEXT("This plugin ID belongs to AC:Unreal.");return false;}
     const FString Root=Host.UserDirectory(), Old=ActiveDirectory(Root,E.Id);
     for(const auto& Existing:Host.Plugins)

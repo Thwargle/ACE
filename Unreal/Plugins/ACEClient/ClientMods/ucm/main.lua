@@ -1936,12 +1936,21 @@ local function tick(s,p)
   local px,py=world(s.position);local tx,ty=world(destination)
   local dx,dy=tx-px,ty-py;local length=dx*dx+dy*dy
   if length==0 then return end
+  local nearest,best
   for _,door in ipairs(s.route_objects or {}) do
    if door.object_class==26 then
     if door.door_open then door_attempts[door.id]=nil;until_time['door'..door.id]=nil
-    elseif door.distance<=option('door_range',2) then
+    elseif door.distance<=option('door_range',2) and math.abs((door.z or 0)-(s.position.z or 0))<1.8 then
      local x,y=world(door);local along=((x-px)*dx+(y-py)*dy)/length
-     if along>=0 and along<=1 and (x-px-along*dx)^2+(y-py-along*dy)^2<2.25 then
+     local lateral=(x-px-along*dx)^2+(y-py-along*dy)^2
+     if along>=0 and along<=1 and lateral<2.25 and (not best or door.distance<best) then
+      nearest,best=door,door.distance
+     end
+    end
+   end
+  end
+  if nearest then
+      local door=nearest
       local attempt=door_attempts[door.id]
       -- A used door can close again. Only bound retries at the same obstruction;
       -- opening it, moving away, or returning later starts a fresh attempt.
@@ -1985,10 +1994,7 @@ local function tick(s,p)
       until_time['door'..door.id]=s.time+5
       attempt.phase=pick and 'unlock' or 'open'
       if pick then return {action='apply_item',item=pick.id,target=door.id,status='Unlocking route door',continue_work=true} end
-      return {action='use_world',item=door.id,status='Opening route door',continue_work=true}
-     end
-    end
-   end
+      return {action='use_world',item=door.id,open_only=true,status='Opening route door',continue_work=true}
   end
  end
  local function navigate()

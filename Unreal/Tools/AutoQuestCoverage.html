@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto Quest • ACE coverage</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;background:#faf8f3;color:#1a3236;margin:0}
+main{max-width:1400px;padding:32px 4%;margin:auto}h1{font:42px/1.14 Georgia,serif;margin:6px 0 18px}
+.eyebrow{letter-spacing:.13em;text-transform:uppercase;font-size:12px;color:#7f522a;font-weight:700}
+p{margin:8px 0 16px;max-width:100ch}#summary{font-size:17px;margin-bottom:24px}
+nav,.controls,footer,#counts{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+button,select,input{border:1px solid #bdc8c6;border-radius:6px;background:white;color:inherit;font:inherit;padding:8px 14px}
+button{cursor:pointer}button:hover{border-color:#185c5d}button[aria-pressed=true]{color:white;background:#124c4b;border-color:#124c4b}
+button:disabled{opacity:.46;cursor:default}input{min-width:230px;flex:1}
+section{margin-top:18px}#info{color:#445658}#counts{gap:8px;margin:14px 0}#counts span,.status{display:inline-block;font-weight:600;border-radius:5px;padding:3px 8px;font-size:13px;color:#76501e;background:#faebce}
+#counts .ok,.status.ok{background:#d9eee2;color:#17513b}#counts .pending,.status.pending{background:#e4e8ea;color:#42525a}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:10px 12px;vertical-align:top;overflow-wrap:anywhere}
+th{font-size:13px;color:#475b5d;background:#edeee8}td{border-top:1px solid #e6e9e6}td:first-child{width:12%}td:nth-child(2){width:25%;font-weight:580}
+td a{color:#14645e;font-size:14px}td:nth-child(3){width:22%}td:nth-child(4){width:41%}details{margin-top:5px}summary{cursor:pointer;color:#14645e}
+details div{font-size:13px;margin:6px 0}#table{background:white;border:1px solid #dbdfdb;border-radius:9px;overflow:auto}
+footer{padding-top:14px}#range{margin-right:auto}.note{border-left:3px solid #b98753;padding:2px 14px;margin:22px 0 0;color:#48585b;font-size:14px}
+@media(max-width:700px){main{padding:20px 4%}thead{display:none}tr{display:block;padding:12px;border-bottom:1px solid #e6e9e6}tr td:nth-child(n){display:block;width:auto;border:0;padding:3px}h1{font-size:34px}nav button{padding:7px 9px}select{max-width:100%}}
+</style>
+<main>
+<div class="eyebrow">AC:Unreal &nbsp; / &nbsp; Auto Quest preview &nbsp; / &nbsp; Local ACE data</div>
+<h1>Quest coverage</h1>
+<p id="summary"></p>
+<nav id="sections" aria-label="Report"></nav>
+<section>
+<p id="info"></p>
+<div class="controls">
+<input id="q" type="search" aria-label="Search" placeholder="Search names, items, flags, IDs or reasons">
+<select id="status" aria-label="Status"></select>
+<select id="kind" aria-label="Category"></select>
+<button id="reset">Clear</button>
+</div>
+<div id="counts"></div>
+<div id="table"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
+<footer><span id="range" aria-live="polite"></span><button id="prev">Previous</button><button id="next">Next</button></footer>
+<p class="note">These three views overlap. A quest may use multiple records or none at all. Unsupported and unresolved entries describe implementation gaps or gaps in the available evidence. They do not establish the number of unfinished quests. Shards can change requirements, spawn locations and timers.</p>
+</section>
+</main>
+<script type="application/json" id="data"><!--DATA--></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {sections,summary:s} = JSON.parse($("data").textContent);
+const fmt = n => n.toLocaleString("en-US");
+$("summary").textContent = s.automatic+" of "+s.quests+" picker entries have a route. Of "+s.choices+" choices, "+
+    s.autoChoices+" have direct acquisition routes and "+s.alternates+" have alternate routes. "+
+    "Only original Tumerok tokens earn the Special Token bonus. "+
+    (s.itemChoices?s.itemChoices+" choices require a held item. ":"")+
+    (s.partial?s.partial+" partial routes. ":"")+
+    s.linked+" entries link to "+s.guides+" wiki pages. "+s.contracts+" distinct titles match retail contracts.";
+function el(tag,text,css){
+    const node = document.createElement(tag);
+    node.textContent = text;
+    if(css) node.className = css;
+    return node;
+}
+function color(v){
+    return ["Automated","Mapped"].includes(v)?"ok":["Unresolved","Unsupported"].includes(v)?"pending":"";
+}
+let active,section,kindColumn,columns,results,page=0,lookup=[];
+const pageSize=40;
+function select(index){
+    active=index;
+    section=sections[index];
+    kindColumn=[2,3,4,2][index];
+    columns=[[0,1,4,7],[0,1,2,4],[0,1,2,5],[0,1,2,3]][index];
+    lookup=section.rows.map(row=>row.join(" ").toLowerCase());
+    $("info").textContent=section.info;
+    if(index===3)$("status").setAttribute("aria-label","Scope");
+    else $("status").setAttribute("aria-label","Status");
+    const header=document.createElement("tr");
+    for(const i of columns)header.append(el("th",section.header[i]));
+    $("head").replaceChildren(header);
+    [...$("sections").children].forEach((b,i)=>b.setAttribute("aria-pressed",String(i===index)));
+    for(const [id,col,label] of [["status",0,"All statuses"],["kind",kindColumn,"All groups"]]){
+        $(id).replaceChildren(new Option(index===3?(col===0?"All scopes":"All sources"):label,""));
+        for(const v of [...new Set(section.rows.map(row=>row[col]))].sort()) $(id).add(new Option(v,v));
+    }
+    filter();
+}
+function filter(){
+    const terms=$("q").value.trim().toLowerCase().split(/\s+/);
+    const status=$("status").value,kind=$("kind").value;
+    results=section.rows.filter((row,i)=>(!status||status===row[0])&&(!kind||kind===row[kindColumn])&&terms.every(t=>lookup[i].includes(t)));
+    $("counts").replaceChildren(...Object.keys(section.counts).map(key=>el("span",key+" "+fmt(results.filter(r=>r[0]===key).length),color(key))));
+    page=0;
+    render();
+}
+function render(){
+    const from=page*pageSize, to=Math.min(from+pageSize,results.length);
+    $("rows").replaceChildren();
+    for(const row of results.slice(from,to)){
+        const tr=document.createElement("tr");
+        for(const i of columns){
+            const td=document.createElement("td");
+            if(i===0)td.append(el("span",row[i],"status "+color(row[i])));
+            else td.textContent=row[i];
+            if(i===1&&(active===0||active===3)){
+                const url=row[active===0?11:5];
+                if(url){
+                    const ref=el("div","");
+                    function addLink(label,href){
+                        const a=el("a",label);
+                        a.href=href;a.target="_blank";a.rel="noopener noreferrer";ref.append(a);
+                    }
+                    addLink("Wiki guide",url);
+                    if(row[1].startsWith("Facility Hub - ")){
+                        ref.append(document.createTextNode(" · "));
+                        addLink("Warden list","https://dragonmoonac.com/index.php/Facility_Hub_Quests");
+                    }
+                    td.append(ref);
+                }
+            }
+            if(i===columns[1]&&active===0)td.append(el("div","Level "+row[3]+" · "+row[2]));
+            if(i===columns[2]&&active===0&&row[5])td.append(el("div",row[5]+(row[6]?" → "+row[6]:"")));
+            if(i===columns[3]){
+                const details=document.createElement("details");
+                details.append(el("summary","Details"));
+                row.forEach((value,j)=>{
+                    if(value&&!columns.includes(j)&&section.header[j]!=="Guide URL"){
+                        const line=document.createElement("div");
+                        line.append(el("strong",section.header[j]+"  "),document.createTextNode(value));
+                        details.append(line);
+                    }
+                });
+                if(details.children.length>1)td.append(details);
+            }
+            tr.append(td);
+        }
+        $("rows").append(tr);
+    }
+    $("range").textContent=results.length?fmt(from+1)+"–"+fmt(to)+" of "+fmt(results.length):"No matches. Try fewer terms or clear filters.";
+    $("prev").disabled=page===0;
+    $("next").disabled=to>=results.length;
+}
+sections.forEach((section,i)=>{
+    const btn=el("button",section.label+" · "+fmt(section.rows.length));
+    btn.onclick=()=>select(i);
+    $("sections").append(btn);
+});
+$("reset").onclick=()=>{$("q").value="";select(active)};
+$("q").oninput=$("status").onchange=$("kind").onchange=filter;
+for(const [id,step] of [["prev",-1],["next",1]]) $(id).onclick=()=>{page+=step;render();$("q").scrollIntoView({block:"start"})};
+select(0);
+</script>
+</html>

@@ -172,6 +172,7 @@ void UACEScriptComponent::InitializeFromObject(const FACEWorldObject& Object, fl
 		? Object.DefaultScriptIntensity
 		: 1.f;
 	Omega = Object.Omega;
+	const AACERegionSceneryActor* Scenery = Cast<AACERegionSceneryActor>(GetOwner());
 	if (!bSameObject)
 	{
 		// Object/property refreshes must not restart the emission sequence. Doing
@@ -179,7 +180,13 @@ void UACEScriptComponent::InitializeFromObject(const FACEWorldObject& Object, fl
 		// faster than the emitter's birth interval.
 		RandomObjectGuid = Object.Guid;
 		bHasRandomObject = true;
-		Random.Initialize(static_cast<int32>(Object.Guid) ^ 0x33AC67A);
+		// Retail GetRandomOffset draws from a shared sequence. Placed scenery
+		// has no network GUID, so seeding it with zero repeats every flake at
+		// the same offset in neighboring cells. Draw a fresh seed per placement.
+		if (Scenery && !Object.Guid)
+			Random.GenerateNewSeed();
+		else
+			Random.Initialize(static_cast<int32>(Object.Guid) ^ 0x33AC67A);
 	}
 	if (UACECharacterAppearanceComponent* Appearance = GetAppearance())
 	{
@@ -204,7 +211,6 @@ void UACEScriptComponent::InitializeFromObject(const FACEWorldObject& Object, fl
 	// a particle surface's Luminosity only describes its own brightness. Treating
 	// that as a moving light creates hundreds of scene light interactions in snow.
 	// Keep scenery's world-space parenting, distance culling and batching intact.
-	const AACERegionSceneryActor* Scenery = Cast<AACERegionSceneryActor>(GetOwner());
 	bAllowInferredParticleLights = !Scenery || !Scenery->IsRegionTerrainScenery();
 
 	SetupDefaultScript = 0;

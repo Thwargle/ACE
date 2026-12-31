@@ -22,6 +22,54 @@
 #include "ImageUtils.h"
 #include "RenderingThread.h"
 
+#if WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEPortalMaterialLifetimeTest, "ACE.RetailParity.PortalMaterialLifetime",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FACEPortalMaterialLifetimeTest::RunTest(const FString&)
+{
+    // A previous world's draw commands can still reference its parents when the
+    // next world asks for the same graph. UObject replacement reuses the address,
+    // so pointer equality alone cannot detect a rebuild in place.
+    TStrongObjectPtr<UGameInstance> FirstGame(NewObject<UGameInstance>());
+    TStrongObjectPtr<UGameInstance> SecondGame(NewObject<UGameInstance>());
+    TStrongObjectPtr<UACEDatSubsystem> First(NewObject<UACEDatSubsystem>(FirstGame.Get()));
+    TStrongObjectPtr<UACEDatSubsystem> Second(NewObject<UACEDatSubsystem>(SecondGame.Get()));
+    TArray<ACEOutdoorPortalPlan::FAdmittedAperture> Views;
+    auto& Door = Views.AddDefaulted_GetRef();
+    Door.WorldNormal = FVector::ForwardVector;
+    Door.WorldVerts = {
+        FVector(5,-1,-1), FVector(5,1,-1), FVector(5,1,1), FVector(5,-1,1) };
+    First->SetLandLookOutClip(true, FVector::ZeroVector, Views);
+    auto CheckParent = [this, &First, &Second](const TCHAR* Label, auto Getter)
+    {
+        auto* Parent = Cast<UMaterial>((First.Get()->*Getter)());
+        if (!TestNotNull(Label, Parent)) return;
+        const FGuid Before = Parent->StateId;
+        UMaterialInterface* Next = (Second.Get()->*Getter)();
+        TestTrue(FString::Printf(TEXT("%s reuses the versioned parent"), Label), Next == Parent);
+        TestEqual(FString::Printf(TEXT("%s keeps the original shader state"), Label), Parent->StateId, Before);
+    };
+    CheckParent(TEXT("Terrain"), &UACEDatSubsystem::EnsureAceLandMaterialBase);
+    CheckParent(TEXT("Portal stencil"), &UACEDatSubsystem::GetPortalStencilWriterMaterial);
+    CheckParent(TEXT("Portal depth aperture"), &UACEDatSubsystem::GetPortalDepthApertureMaterial);
+
+    auto* Red = Cast<UMaterialInstanceDynamic>(First->GetOrCreateLandMaterial(1, {FColor::Red}, 1, 1));
+    auto* Blue = Cast<UMaterialInstanceDynamic>(Second->GetOrCreateLandMaterial(1, {FColor::Blue}, 1, 1));
+    if (!TestNotNull(TEXT("First terrain instance"), Red) || !TestNotNull(TEXT("Second terrain instance"), Blue)) return false;
+    TestTrue(TEXT("Terrain instances remain local to their worlds"), Red != Blue);
+    auto* FirstMask = Red->K2_GetTextureParameterValue(TEXT("PortalViews"));
+    auto* EmptyMask = Blue->K2_GetTextureParameterValue(TEXT("PortalViews"));
+    TestTrue(TEXT("The second world starts with an independent empty mask"), FirstMask && EmptyMask && FirstMask != EmptyMask);
+    Second->SetLandLookOutClip(true, FVector::ZeroVector, Views);
+    auto* SecondMask = Blue->K2_GetTextureParameterValue(TEXT("PortalViews"));
+    TestTrue(TEXT("A newly activated mask belongs to its world"), SecondMask && SecondMask != EmptyMask && SecondMask != FirstMask);
+    TestTrue(TEXT("Updating the second world preserves the first mask"), Red->K2_GetTextureParameterValue(TEXT("PortalViews")) == FirstMask);
+    TestTrue(TEXT("Identical landblock keys keep separate textures"),
+        Red->K2_GetTextureParameterValue(TEXT("ACETexture")) != Blue->K2_GetTextureParameterValue(TEXT("ACETexture")));
+    return true;
+}
+#endif
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACERetailPortalMaterialTest, "ACE.RetailParity.PortalMaskMaterial",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FACERetailPortalMaterialTest::RunTest(const FString& Parameters)

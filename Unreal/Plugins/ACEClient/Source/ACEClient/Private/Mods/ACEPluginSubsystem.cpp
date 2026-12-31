@@ -1,4 +1,8 @@
 #include "Mods/ACEPluginSubsystem.h"
+#if PLATFORM_WINDOWS && !UE_BUILD_SHIPPING
+#include "Mods/Rynth/ACERynthLink.h"
+#endif
+#include "Mods/ACEAutoQuest.h"
 #include "Mods/ACEPluginDesktop.h"
 #include "Mods/ACEPluginCatalog.h"
 #include "Mods/ACEPluginFiles.h"
@@ -338,6 +342,17 @@ void UACEPluginSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Discover();
 #if PLATFORM_WINDOWS
     bRestoreDecalStarts=!GIsAutomationTesting&&!IsRunningCommandlet()&&!IsRunningDedicatedServer();
+    bool bUseRynth=false;
+    if (bRestoreDecalStarts && Settings->TryGetBoolField(TEXT("rynth.enabled"),bUseRynth) && bUseRynth) EnableRynthLink(true);
+#if !UE_BUILD_SHIPPING
+    // Allow a preview to exercise the local link for one session without
+    // opting the user's regular client into forwarding game messages.
+    if (bRestoreDecalStarts && !RynthLink && FParse::Param(FCommandLine::Get(),TEXT("RynthLink")))
+    {
+        RynthLink=MakeShared<FACERynthLink>(this, GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->GetSession().ToSharedRef());
+        RynthLink->Start();
+    }
+#endif
     bRestoreDecalFilters=bRestoreDecalStarts;
 #endif
     Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UACEPluginSubsystem::Tick), .5f);
@@ -348,6 +363,7 @@ void UACEPluginSubsystem::Deinitialize()
     bCleaningLogFiles = false;
     DismissLogPrompt();
 #if PLATFORM_WINDOWS
+    RynthLink.Reset();
     FTSTicker::GetCoreTicker().RemoveTicker(DecalTicker);
     DecalTicker.Reset();
     DecalHosts.Empty();
@@ -548,6 +564,7 @@ void UACEPluginSubsystem::Discover()
     for(const auto& P:Plugins)ChatResume.Add(P->Id,P->ChatCursor);
     StopAll(TEXT("Reloading plugins")); ReleaseLocalCosmetics(); Plugins.Reset(); Notice.Empty();
     AutoCraft.Reset();
+    AutoQuest.Reset();
     CompanionSession.Reset();CompanionPlayer=0;CompanionServer.Empty();
     const auto Plugin = IPluginManager::Get().FindPlugin(TEXT("ACEClient"));
     TArray<FString> Roots;
@@ -590,6 +607,21 @@ void UACEPluginSubsystem::Discover()
             else if(IFileManager::Get().FileExists(*(UserDirectory()/TEXT("Profiles")/Id/(Profile+TEXT(".json")))))LoadProfile(Id, Profile);
         }
     }
+#if WITH_EDITOR
+    // Preview the unpublished panel locally. Packaged clients use normal Plugin Manager installs.
+    if(Plugin&&!Find(TEXT("autoquest"))&&!GIsAutomationTesting)
+    {
+        const FString Dir=Plugin->GetBaseDir()/TEXT("ClientMods/autoquest");
+        FString Error;
+        if(auto Panel=ParsePluginManifest(Read(Dir/TEXT("plugin.json")),Error))
+        {
+            Panel->Directory=Dir;
+            Panel->Profile=MakeShared<FJsonObject>();
+            Panel->Enabled=String(Settings,TEXT("autoquest"))==TEXT("enabled:");
+            Plugins.Add(Panel);
+        }
+    }
+#endif
     EditorProfileWorkspace.Reset();
     if(!Find(TEXT("ucm"))&&Find(TEXT("looteditor"))&&Plugin)
     {
@@ -677,6 +709,7 @@ bool FACEClientPlugin::StopsOnDeath() const
 }
 bool UACEPluginSubsystem::Start(const FString& Id)
 {
+    if(Id==TEXT("autoquest")){Notice=TEXT("Select a quest in Auto Quest and press Complete.");return false;}
     if(Id==TEXT("autocraft"))return StartAutoCraft();
     auto P = Find(Id); auto* C = GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
     if(P && P->LocalService) return StartLocalService(*P);
@@ -686,7 +719,8 @@ bool UACEPluginSubsystem::Start(const FString& Id)
     { Notice = TEXT("Enable the plugin and log into a living character before starting."); return false; }
     if(Id==TEXT("looteditor")||Id==TEXT("waypoint")||(Id==TEXT("ucmmicro")&&!P->IsPolicy())||Id==TEXT("actiondeck")||IsLedger(Id)){Notice=TEXT("This plugin has no automation to start. Open its window from the plugin bar.");return false;}
     if(P->Api>=2&&!ValidatePublicProfile(P->Profile)){Notice=TEXT("Invalid automation profile structures");return false;}
-    if (Id == TEXT("ucm") && !P->Running && P->ProfileLinks && !P->ProfileLinks->Values.IsEmpty())
+    const bool QuestRun=Id==TEXT("ucm")&&AutoQuest&&AutoQuest->Running;
+    if (!QuestRun && Id == TEXT("ucm") && !P->Running && P->ProfileLinks && !P->ProfileLinks->Values.IsEmpty())
     {
         TSharedPtr<FJsonObject> Reloaded, Links;
         if (!ACEUCMProfiles::Load(UserDirectory(), P->ProfileName, Reloaded, Links, Notice)) return false;
@@ -721,7 +755,7 @@ bool UACEPluginSubsystem::Start(const FString& Id)
     if(P->Api>=2 && !InitializePluginState(*P))return false;
     const uint32 SourceHash=GetTypeHash(Source);
     const uint32 ProfileHash=P->Profile->HasField(TEXT("vt_meta"))?GetTypeHash(Encode(P->Profile)):0;
-    const bool Resume=P->CanResumeMeta&&P->VM.IsValid()&&P->VMSession.Pin()==C->GetSession()
+    const bool Resume=!QuestRun&&P->CanResumeMeta&&P->VM.IsValid()&&P->VMSession.Pin()==C->GetSession()
         &&P->Player==C->GetPlayerGuid()&&P->Server==C->GetServerName()
         &&P->VMSourceHash==SourceHash&&P->VMProfileHash==ProfileHash;
     if(!Resume)
@@ -805,6 +839,15 @@ void UACEPluginSubsystem::CancelForceBuff(const FString& Owner)
 }
 void UACEPluginSubsystem::Stop(const FString& Id, const FString& Reason, bool PreserveMeta)
 {
+    if(AutoQuest&&AutoQuest->Running)
+    {
+        if(Id==TEXT("autoquest"))Stop(TEXT("ucm"),Reason);
+        else if(Id==TEXT("ucm"))
+        {
+            AutoQuest->Finish(Reason);
+            PreserveMeta=false;
+        }
+    }
     if (auto P = Find(Id))
     {
         ResetClientMessaging(*P);
@@ -1896,7 +1939,12 @@ bool UACEPluginSubsystem::Tick(float)
             || P->VMSession.Pin()!=C->GetSession())
         {Stop(P->Id,TEXT("Stopped: character changed or left world"));continue;}
         if(!C->GetPlayerVitalsView().bValid)continue;
-        if(C->GetPlayerVitalsView().Health<=0){TickDeadAutomation(*P);continue;}
+        if(C->GetPlayerVitalsView().Health<=0)
+        {
+            if(P->Id==TEXT("ucm")&&AutoQuest&&AutoQuest->Running)Stop(P->Id,TEXT("Quest stopped on death"));
+            else TickDeadAutomation(*P);
+            continue;
+        }
         if(P->bWaitingForResurrection)
         {
             // The local controller can still be revealing the lifestone after
@@ -1955,7 +2003,16 @@ bool UACEPluginSubsystem::Tick(float)
             continue;
         }
         if(PC&&!PC->IsUseApproachActive())UseApproachOwner.Empty();
-        if(P->IsPolicy() && !(UCMCraft&&UCMCraft->Selected!=INDEX_NONE) && !P->Profile->HasField(TEXT("vt_meta")) && !CanPauseLootApproach(*P) && (C->IsUseBusy() || PendingSpell || FPlatformTime::Seconds()<P->NextAction || (PC&&PC->IsUseApproachActive())))
+        const bool QuestRun=P->Id==TEXT("ucm")&&AutoQuest&&AutoQuest->Running;
+        // UCM normally polls active approaches to interrupt them for combat.
+        // A confirmed rare pickup must not submit a second Use while walking.
+        if(QuestRun&&AutoQuest->Run.Rares.Corpse&&CanPauseLootApproach(*P))continue;
+        // A crafting prompt can hold the use-busy flag until it is
+        // answered. Let only the pending quest craft process that prompt.
+        const bool CraftPrompt=QuestRun&&C->GetSession()&&AutoQuest->Run.Sequence.Pending&&
+            AutoQuest->Run.Sequence.Current()&&AutoQuest->Run.Sequence.Current()->Kind==ACEAutoQuest::ETask::Combine&&
+            !C->GetSession()->GetConfirmations().IsEmpty();
+        if(!CraftPrompt&&P->IsPolicy() && (QuestRun||(!(UCMCraft&&UCMCraft->Selected!=INDEX_NONE) && !P->Profile->HasField(TEXT("vt_meta")))) && !CanPauseLootApproach(*P) && (C->IsUseBusy() || PendingSpell || FPlatformTime::Seconds()<P->NextAction || (PC&&PC->IsUseApproachActive())))
         {
             // Do not leave a stale idle label on screen while a real action
             // owns the gate; this also makes stalled-session reports useful.
@@ -2006,7 +2063,53 @@ bool UACEPluginSubsystem::Tick(float)
             ExtendUCMCraftSnapshot(PolicySnapshot);
             ExtendUCMCombatSnapshot(PolicySnapshot);
         }
-        if (!P->VM->Step(PolicySnapshot, TickProfile, Intent, Error, P->bBundledUCM)) { Stop(P->Id, TEXT("Script error: ") + Error); continue; }
+        if(QuestRun&& !PrepareAutoQuest(PolicySnapshot,TickProfile,Intent))
+        {
+            Stop(P->Id,AutoQuest->Status);
+            continue;
+        }
+        if (!Intent&&!P->VM->Step(PolicySnapshot, TickProfile, Intent, Error, P->bBundledUCM)) { Stop(P->Id, TEXT("Script error: ") + Error); continue; }
+#if !UE_BUILD_SHIPPING
+        if(QuestRun&&Intent)
+        {
+            static const bool TraceQuest=FParse::Param(FCommandLine::Get(),TEXT("TraceAutoQuest"));
+            auto& Run=AutoQuest->Run;
+            if(TraceQuest)
+            {
+                const auto Action=String(Intent,TEXT("action"));
+                if(Action==TEXT("attack")||Action==TEXT("cast")||Action==TEXT("use_item")||Action==TEXT("recall")||Action==TEXT("use_world")||
+                    Action==TEXT("open_corpse")||Action==TEXT("loot")||Action==TEXT("close_corpse")||Action==TEXT("identify"))
+                {
+                    double Value=0;
+                    if(!Intent->TryGetNumberField(TEXT("target"),Value))Intent->TryGetNumberField(TEXT("item"),Value);
+                    const auto* Target=C->FindWorldObject(int32(uint32(Value)));
+                    UE_LOG(LogTemp,Display,TEXT("Quest action %s target=%08x class=%u defense=%08x | %s"),
+                        *Action,uint32(Value),Target?uint32(Target->WeenieClassId):0u,Run.Defense.Target,*String(Intent,TEXT("status")));
+                }
+            }
+            if(TraceQuest&&FPlatformTime::Seconds()>=Run.NextTrace)
+            {
+                Run.NextTrace=FPlatformTime::Seconds()+2.;
+                const auto At=WaypointPlayerPosition();
+                UE_LOG(LogTemp,Display,TEXT("AutoQuest %08x %s leg=%d point=%s kills=%d | %s | %s %s"),
+                    uint32(At.CellId),*At.Location.ToString(),Run.Revision,
+                    Run.Walk?*Run.Walk.GetValue().ToString():TEXT("-"),Run.Kills,
+                    *AutoQuest->Status.Replace(TEXT("\n"),TEXT(" ")),*String(Intent,TEXT("action")),*String(Intent,TEXT("status")));
+            }
+        }
+#endif
+        if(QuestRun&&Intent&&String(Intent,TEXT("action"))==TEXT("pause_navigation"))
+        {
+            if(String(Intent,TEXT("status")).Contains(TEXT("route obstructed"))&&AutoQuest->Run.RecoverBlockedRoute())
+            {
+                MovementOwner.Empty();MoveExpires=0;FaceHeading.Reset();
+                AutoQuest->Status=TEXT("Route blocked. Looking for another way out...");
+                P->NextDecision=FPlatformTime::Seconds()+.25;
+                ScheduleDecisionWake(P->NextDecision);
+            }
+            else Stop(P->Id,TEXT("Auto Quest stopped. UCM could not navigate to the next waypoint."));
+            continue;
+        }
         if(P->IsPolicy()){RouteMovementSamples.Reset();bRouteMovementOverflow=false;FollowMovementSamples.Reset();bFollowMovementOverflow=false;}
         if (Intent)
         {
