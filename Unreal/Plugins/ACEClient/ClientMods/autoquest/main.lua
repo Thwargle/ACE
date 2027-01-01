@@ -12,8 +12,8 @@ local function plan(s)
         steps[#steps+1] = { kind=kind, output=output, source=src, target=dest, count=count, camp=camp }
         return steps[#steps]
     end
-    local function collect(id, n, camp)
-        if qty(id) < (n or 1) then add("collect", id, nil, nil, n, camp) end
+    local function collect(id, n, camp, search)
+        if qty(id) < (n or 1) then add("collect", id, nil, nil, n, camp).search=search end
     end
     local function combine(a, b, id) add("combine", id, a, b) end
     local function talk(i) add("contact").index=i end
@@ -29,7 +29,7 @@ local function plan(s)
                 local crest = not have(25972) and not have(25977)
                 if crest then
                     if not inside then talk(1) end
-                    collect(25977)
+                    collect(25977,nil,nil,25957)
                 end
                 if not inside or crest then
                     if not at or crest then approach(0) end
@@ -137,11 +137,11 @@ local function plan(s)
         local school = (not s.full or #trades>0) and block~=0xbc11 and not s.trial
         if (halls or school) and not have(9042) then
             if not have(9059) then
-                if not have(9026) then add("purchase",9026,0,9020) end
-                collect(9098)
+                if not have(9026) then add("purchase",9026,0,9020).search=9020 end
+                collect(9098,nil,nil,7980)
                 combine(9098,9026,9059)
             end
-            add("attune",9042,9059,9075)
+            add("attune",9042,9059,9075).search=9071
         end
         if halls then
             collect(stone,stones)

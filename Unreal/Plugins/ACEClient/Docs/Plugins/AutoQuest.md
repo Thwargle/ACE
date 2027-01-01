@@ -1,8 +1,10 @@
 # Auto Quest
 
-For all 22 Facility Hub assignments, update to **client v191 or later** first. On the login screen, open **Plugin Manager** and install or update **Auto Quest 0.2.2** and the official **UCM 0.7.7** or later. Enable both under **Installed**. Click the parchment and quill icon with the teal checkmark on the plugin bar to open Auto Quest. Enabling Auto Quest does not start UCM.
+For ordered runs and multi-area searches, update to **client v192 or later** first. On the login screen, open **Plugin Manager** and install or update **Auto Quest 0.2.3** and the official **UCM 0.7.7** or later. Enable both under **Installed**. Click the parchment and quill icon with the teal checkmark on the plugin bar to open Auto Quest. Enabling Auto Quest does not start UCM.
 
-Quest definitions, conversation and item requirements, lever sequences, key mappings, travel links and the Lua step planner now ship in the Auto Quest package. Use **Plugin Manager** for updates to these. The client provides the picker, world and inventory observations, pathfinding, action checks and UCM integration. A change to those client services still requires a client update.
+**Version support.** Client v191 runs individual quests and reads the primary search route from Plugin Manager. Auto Quest 0.2.2 includes the expanded Aun Ralirea search. Client v192 also reads ordered runs and additional search areas from the package. Installing a plugin alone on v191 cannot enable those two features.
+
+Once the client supports these features, Plugin Manager can update the run names and order, proof choices, search routes, conversation and item requirements, lever sequences, key mappings, travel links and Lua step planner. The client provides the picker, world and inventory observations, pathfinding, action checks and UCM integration.
 
 Equip your character, bring supplies and stop other automation. Start outdoors, in the Town Network or in the Facility Hub. Search by quest, NPC, monster, item, reward, item class ID or mapped collection site. Choose the quest and, when prompted, search for and select a specific turn-in before pressing **Complete**. Both choices stay locked until the run stops. Use **Stop** in Auto Quest or UCM to cancel. Closing the panel leaves the quest running.
 
@@ -157,7 +159,11 @@ For dungeon trips, enable portal gems and carry a Facility Hub Portal Gem for th
 
 See the [Facility Hub test checklist](FacilityHubTesting.md) for the proof tested at each Warden, which routes needed restarts and how to reproduce the checks.
 
-Select the Warden by quest name. Where several proofs are accepted, choose one before starting. The number in parentheses identifies the ACE item class, including differences between identically named pieces of Elysa's jewelry. The Warden inspects the proof and leaves it in your pack. Each Warden gives the reward once.
+On a client with ordered runs, select **All Facility Hub Quests in Order** and press **Complete** once. Auto Quest works through 22 assignments in ascending level order. It skips confirmed Warden rewards, uses an accepted proof already in your pack when possible and otherwise follows the package's preferred proof route. Visiting a Warden or unlocking an entrance does not count as a reward.
+
+Auto Quest checks your level and other requirements before each assignment. It stops on a blocked step or when you press **Stop**. Refresh timers and start the same run to resume at the first missing reward.
+
+For an individual assignment, select the Warden by quest name. Where several proofs are accepted, choose one before starting. The number in parentheses identifies the ACE item class, including differences between identically named pieces of Elysa's jewelry. The Warden inspects the proof and leaves it in your pack. Each Warden gives the reward once.
 
 | Warden | Minimum level | Accepted proofs |
 | --- | ---: | --- |
@@ -221,7 +227,9 @@ Routes account for the collision shapes of scenery such as rocks and bushes. If 
 
 Auto Quest steers around portals the server has loaded, including summoned portals. It checks the path during searches, combat approaches and corpse pickups. If it cannot find a safe way around, it holds back or tries another search point. On a planned portal trip it allows the chosen entrance and avoids other portals nearby.
 
-Gems, recalls and portals can get you to the hunting grounds or back to the quest giver. Once within one landblock (192 metres) of a search point, Auto Quest joins the circuit on foot. At the end it loops back without recalling. If a path is blocked or doubles back without getting closer to the search area, Auto Quest tries a nearby unvisited area. It stops if a full circuit is blocked or you teleport away during the search. Reaching a search area never counts as a kill.
+Gems, recalls and portals can get you to the hunting grounds or back to the quest giver. Within one landblock (192 metres) of a nearby search point in the same region, Auto Quest joins the circuit on foot. It tries unvisited points when a path is blocked or doubles back. Reaching a search area never counts as a kill.
+
+With Auto Quest 0.2.3 and a client that supports multiple areas, the hunt checks additional circuits in the current region before planning travel to other regions. It can skip an unreachable destination. It stops if no circuit is reachable or you teleport away during a walking search. A single circuit loops on foot. Some intermediate objectives also have search routes, including the Decrepit Tower crest and Palenqual hive portals. A live target is still required to interact.
 
 Auto Quest steers around unrelated creatures and normally only targets the requested monster. If the client detects one behind a ridge or outside combat range, Auto Quest looks for a walkable approach. It requires line of sight to attack and resumes the interrupted search if the target disappears. UCM keeps its healing and recovery settings. A crowd or a dodged hit alone won't interrupt the search.
 
@@ -273,6 +281,22 @@ The official package under `ClientMods/autoquest` contains the following files.
 - `data/portals.txt` and `data/travel.txt` are tab-separated, without headers. Regenerate them from the ACE world database with `Unreal/Tools/AutoQuestPortals.sql` and `Unreal/Tools/AutoQuestTravel.sql`. Players do not need database access.
 
 For a quest update, change these package files and increment the version in `plugin.json`. Test the actual package with `ACE.Plugins.Catalog` and `-AutoQuestFixtureDir` as well as `ACE.Plugins.AutoQuest` and `ACE.Plugins.RouteAndTellRequests`. The official package workflow publishes changes under `ClientMods` independently of client builds.
+
+### Ordered runs and outdoor searches
+
+A top-level catalog object with a key ending in `Run` supplies a picker entry. Give it a unique `Name`, an optional `Description` and ordered `Steps`. Each step names a unique final reward `Flag` and, for a quest with turn-ins, the preferred item class in `Proof`. Each pair must identify one existing choice. Use permanent rewards for runs that skip previously earned credit. See `FacilityHubRun`.
+
+`Patrol` provides the primary route. `AdditionalPatrols` contains zero-based indices into `PatrolAtlas`. Each atlas string contains space-separated east/west,north/south coordinate pairs. `ObjectiveSearches` also uses this format, keyed by target WCID. The Lua planner can give an intermediate step a `search` target. Keep shared routes in the atlas so the catalog fits the package size limit.
+
+Export `Unreal/Tools/AutoQuestPatrols.sql` from the ACE world database with MySQL batch output and no column names. Run the check from the repository root.
+
+```shell
+python Unreal/Tools/AutoQuestPatrols.py world.tsv --report QuestSearchCoverage.csv
+```
+
+To check each choice, including hunts inherited from an earlier step, add `--audit Unreal/Saved/AutoQuestAudit.tsv --choices-report QuestChoices.csv` using a fresh client audit from the same package. The separate patrol report includes the intermediate search routes.
+
+Add `--write` to fill gaps in a working copy. Use `--catalog` to specify a separate catalog file. Run the check again and review the diff before packaging. The audit follows encounter and placement generators, including alternate outcomes. It checks that an outdoor spawn center has a stop within 104 metres. The same site can occur in multiple quests. This check cannot confirm a spawn is active, terrain is traversable or a server will award credit.
 
 ### Checking dungeon doors
 

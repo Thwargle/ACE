@@ -1,4 +1,5 @@
 #include "Mods/ACEAutoQuest.h"
+#include "Mods/ACEWaypointAtlas.h"
 #include "ACEOpcodes.h"
 #include "Internationalization/Regex.h"
 
@@ -289,7 +290,7 @@ void FRun::Change(EPhase Next,double Now)
 {
     if(Next!=Phase)
     {
-        Defense={};Patrolling=false;Searched.Reset();BlockedPoints=0;
+        Defense={};ResetSearch();
         SightId=SightRoom=0;DeferredSightings.Reset();
     }
     Phase=Next;WaitingAtSpawn=0;Sent=0;Attempts=0;WaitingForPortal=false;Speaker=0;PortalWCID=0;
@@ -300,20 +301,85 @@ void FRun::Change(EPhase Next,double Now)
     WaitingForGateway=false;TravelStarted=0;Recovering=false;
 }
 
+const FSearchRoute& FRun::SearchRoute() const
+{
+    if(SearchTarget)if(const auto* Route=ObjectiveSearch(SearchTarget))return *Route;
+    return Catalog()[Index];
+}
+
+void FRun::ResetSearch()
+{
+    Patrolling=Transferring=SurveyProgress=false;
+    SearchArea=BlockedPoints=SearchObject=0;SearchTarget=0;
+    LastAreaCheck.Reset();
+    Surveyed.Reset();
+    Searched.Reset();
+}
+
 void FRun::EnterPatrol(FVector2D Here,double Now)
 {
     SearchPosition=Here;
     if(Patrolling||Phase!=EPhase::Hunt||!Catalog().IsValidIndex(Index))return;
-    // A search is a circuit, not a series of independent cross-world trips.
-    // Join it within one outdoor landblock of any authored search point.
-    const auto& Points=Catalog()[Index].Patrol;
-    int32 NearestIndex=INDEX_NONE;
-    double Distance=192.;
-    for(int I=0;I<Points.Num();++I)
-        if(const double D=FVector2D::Distance(Here,Points[I])*240.;D<=Distance){Distance=D;NearestIndex=I;}
+    const auto& Q=SearchRoute();
+    // Do not rejoin the previous circuit on the way to the next one.
+    // Avoid scanning widespread target populations every decision tick.
+    if(LastAreaCheck&&FVector2D::DistSquared(*LastAreaCheck,Here)<.01)return;
+    LastAreaCheck=Here;
+    const auto& Regions=ACEWaypointAtlas::MapRegions();
+    const int32 Region=ACEWaypointAtlas::RegionAt(Here,Regions);
+    int32 NearestIndex=INDEX_NONE,NearestArea=0;
+    double NearestSquared=.8*.8; // one landblock
+    for(int32 Area=0;Area<=Q.AdditionalPatrols.Num();++Area)
+    {
+        if(Transferring&&Area!=SearchArea)continue;
+        const auto Points=Q.Area(Area);
+        for(int32 I=0;I<Points.Num();++I)
+        {
+            const double D=FVector2D::DistSquared(Here,Points[I]);
+            if(D<=NearestSquared&&ACEWaypointAtlas::RegionAt(Points[I],Regions)==Region)
+            {NearestSquared=D;NearestIndex=I;NearestArea=Area;}
+        }
+    }
     if(NearestIndex==INDEX_NONE)return;
-    Patrolling=true;Patrol=NearestIndex;
+    Patrolling=true;Transferring=false;SearchArea=NearestArea;Patrol=NearestIndex;
     Change(Phase,Now);
+}
+
+bool FRun::NextArea(double Now)
+{
+    const auto& Q=SearchRoute();
+    if(Q.AdditionalPatrols.IsEmpty())return false;
+    Surveyed.Add(SearchArea);
+    if(Surveyed.Num()>Q.AdditionalPatrols.Num())
+    {
+        // Do not cycle again when every remaining destination is unreachable.
+        if(!SurveyProgress)return false;
+        SurveyProgress=false;
+        Surveyed.Reset();
+    }
+    // Exhaust the accessible landmass before attempting a route elsewhere.
+    const auto& Regions=ACEWaypointAtlas::MapRegions();
+    const int32 Region=ACEWaypointAtlas::RegionAt(SearchPosition,Regions);
+    int32 Next=INDEX_NONE,Point=0;
+    double NearestSquared=MAX_dbl;
+    bool Local=false;
+    for(int32 Area=0;Area<=Q.AdditionalPatrols.Num();++Area)
+    {
+        if(Area==SearchArea||Surveyed.Contains(Area))continue;
+        const auto Stops=Q.Area(Area);
+        const bool Nearby=ACEWaypointAtlas::RegionAt(Stops[0],Regions)==Region;
+        if(Local&&!Nearby)continue;
+        for(int32 I=0;I<Stops.Num();++I)
+        {
+            const double D=FVector2D::DistSquared(SearchPosition,Stops[I]);
+            if((Nearby&&!Local)||D<NearestSquared){Local=Nearby;NearestSquared=D;Next=Area;Point=I;}
+        }
+    }
+    if(Next==INDEX_NONE)return false;
+    SearchArea=Next;Patrol=Point;Searched.Reset();LastAreaCheck.Reset();BlockedPoints=0;
+    Patrolling=Local;Transferring=!Local;
+    Change(Phase,Now);
+    return true;
 }
 
 bool FRun::SearchLoop(FVector2D Here,FVector2D Goal)
@@ -439,15 +505,20 @@ bool FRun::NextPatrolPoint(bool Blocked,double Now)
         Track(0,FVector2D::ZeroVector,Now);
         return true;
     }
-    const auto& Points=Catalog()[Index].Patrol;
+    const auto& Q=SearchRoute();
+    const auto Points=Q.Area(SearchArea);
     if(Points.IsEmpty())return false;
     if(Blocked)
     {
-        if(++BlockedPoints>=Points.Num())return false;
+        if(++BlockedPoints>=Points.Num())return NextArea(Now);
     }
-    else BlockedPoints=0;
+    else {BlockedPoints=0;SurveyProgress=true;}
     Searched.Add(Patrol);
-    if(Searched.Num()==Points.Num())Searched.Reset();
+    if(Searched.Num()==Points.Num())
+    {
+        if(!Q.AdditionalPatrols.IsEmpty())return NextArea(Now);
+        Searched.Reset();
+    }
     // Keep the authored loop on normal arrivals. If terrain blocks a leg,
     // look for the nearest remaining area rather than skipping across the map.
     int32 Next=(Patrol+1)%Points.Num();
@@ -614,6 +685,26 @@ bool FACEAutoQuestState::Checking(double Now) const
 {
     // ACE sends individual /myquests rows with no end-of-list marker.
     return Requested>0&&!Unsupported&&Now-Requested<8.&&(Received<Requested||Now-Received<1.);
+}
+
+int32 FACEAutoQuestState::NextStep(const ACEAutoQuest::FQuestSeries& Series) const
+{
+    // Credit comes from the final reward flag, never access, a prerequisite or a held item.
+    const auto& Quests=ACEAutoQuest::Catalog();
+    for(int32 I=0;I<Series.Steps.Num();++I)
+    {
+        const auto* Stamp=Stamps.Find(Quests[Series.Steps[I].Index].Flag);
+        if(!Stamp||Stamp->Count<1)return I;
+    }
+    return INDEX_NONE;
+}
+
+FString FACEAutoQuestState::Progress(const ACEAutoQuest::FQuestSeries& Series) const
+{
+    const int32 I=NextStep(Series);
+    if(I==INDEX_NONE)return FString::Printf(TEXT("All %d rewards confirmed."),Series.Steps.Num());
+    const auto& Q=ACEAutoQuest::Catalog()[Series.Steps[I].Index];
+    return FString::Printf(TEXT("%d/%d  •  %s"),I+1,Series.Steps.Num(),*Q.DisplayName());
 }
 
 FString FACEAutoQuestState::Blocked(int32 Index,int32 Level,int64 UnixNow) const

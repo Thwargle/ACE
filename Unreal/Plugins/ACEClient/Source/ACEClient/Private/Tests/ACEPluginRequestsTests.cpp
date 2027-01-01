@@ -12,6 +12,7 @@
 #include "Misc/Parse.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Slate/WidgetRenderer.h"
+#include "Widgets/Input/SButton.h"
 #include "ImageUtils.h"
 #include "RenderingThread.h"
 #include "Mods/ACEPluginSubsystem.h"
@@ -875,6 +876,68 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
         }
         Test.TestEqual(TEXT("All Hub Wardens exercised"),Wardens,22);
         Test.TestEqual(TEXT("All accepted proofs inspected"),Inspections,39);
+
+        // Start once. A visit or access stamp alone cannot advance the run.
+        const int32 MenuIndex=SeriesSelection(QuestSeries().IndexOfByPredicate([](const auto& Group)
+            {return Group.Name==TEXT("All Facility Hub Quests in Order");}));
+        const auto* Group=SeriesFor(MenuIndex);
+        if(!Test.TestTrue(TEXT("Package provides the full run"),Group&&Group->Steps.Num()==Wardens))return;
+        TGuardValue<int32> PreserveSelection(A->Selected,MenuIndex);
+        A->Stamps.Reset();
+        int32 Level=0;
+        for(int32 I=0;I<Wardens;++I)
+        {
+            const auto Step=Group->Steps[I];
+            const auto& Entry=All[Step.Index];
+            Test.TestTrue(TEXT("Warden order by level"),Entry.HubCell&&Entry.MinLevel>=Level);
+            Level=Entry.MinLevel;
+            // Have the alternative Folthid proof instead of the route default.
+            const auto& Offer=Entry.Offers[I==0?1-Step.Offer:Step.Offer];
+            auto Evidence=Clay;Evidence.Guid=300000+I;Evidence.WeenieClassId=Offer.WCID;Evidence.Name=Offer.Item;
+            Objects.Add(Evidence.Guid,Evidence);
+        }
+        const auto ArriveAt=[&](const FQuest& Entry)
+        {
+            PlayerPosition.CellId=Entry.HubCell;PlayerPosition.Location=Entry.Briefing.Point;
+            NPC.WeenieClassId=Entry.NPC;NPC.Name=Entry.Contact;NPC.Position=PlayerPosition;
+            Objects.Add(NPC.Guid,NPC);
+        };
+        const auto& First=All[Group->Steps[0].Index];
+        ArriveAt(First);
+        A->Stamps.Add(First.Access,FStamp{1,1,0,0});
+        Test.TestEqual(TEXT("Access is not completion"),A->NextStep(*Group),0);
+        View->SlatePrepass(1.f);
+        Test.TestTrue(TEXT("Run can start with one click"),Complete->IsEnabled());
+        StaticCastSharedPtr<SButton>(Complete)->SimulateClick();
+        for(int32 I=0;I<Wardens;++I)
+        {
+            const auto& Entry=All[Group->Steps[I].Index];
+            ArriveAt(Entry);
+            const auto HandIn=TickQuest();
+            if(!Test.TestTrue(*(Entry.Name+TEXT(" in series: ")+A->Status),A->Running&&UCM->Running&&
+                A->Run.Index==Group->Steps[I].Index&&HandIn&&HandIn->HasField(TEXT("item"))&&
+                HandIn->GetNumberField(TEXT("item"))==300000+I&&HandIn->GetNumberField(TEXT("target"))==NPC.Guid))break;
+            C->GetSession()->OnNPCSpeech.Broadcast(777,Entry.Reward);
+            Test.TestFalse(TEXT("Unrelated reward ignored"),A->Run.Reward);
+            C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid,Entry.Reward);
+            TickQuest();
+            Test.TestTrue(TEXT("Keep each proof and record credit"),Objects.Contains(300000+I)&&A->Stamps.Contains(Entry.Flag));
+        }
+        Test.TestTrue(TEXT("Stop after last reward"),!A->Running&&!UCM->Running&&A->NextStep(*Group)==INDEX_NONE&&
+            H->AutoQuestRestriction(MenuIndex).Contains(TEXT("22 rewards confirmed")));
+        H->Stop(TEXT("ucm"),TEXT("Test"));
+        const auto& Last=All[Group->Steps.Last().Index];
+        A->Stamps.Remove(Last.Flag);
+        ArriveAt(Last);
+        Vitals.Level=Last.MinLevel-1;
+        Test.TestTrue(TEXT("Do not jump a level gate"),H->AutoQuestRestriction(MenuIndex).Contains(TEXT("Requires level")));
+        Vitals.Level=275;
+        H->BeginAutoQuest(MenuIndex);
+        Test.TestTrue(TEXT("Resume at first missing reward"),A->Running&&A->Run.Index==Group->Steps.Last().Index);
+        H->Stop(TEXT("autoquest"),TEXT("Test stop"));
+        Test.TestFalse(TEXT("Manual stop cancels the series"),A->Running||UCM->Running);
+        for(int32 I=0;I<Wardens;++I)Objects.Remove(300000+I);
+        Objects.Remove(NPC.Guid);
     };
     ReplayHub();
 
@@ -1180,6 +1243,9 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
         return Test.TestTrue(TEXT("NPC transaction completed"),A->Running&&A->Run.Sequence.Cursor==Cursor+1);
     };
     if(!Speak(0))return false;
+    TickQuest();
+    Test.TestTrue(*FString::Printf(TEXT("Search for the absent crest cache (%s)"),*A->Status),
+        A->Running&&A->Run.SearchTarget==25957&&!A->Run.SearchObject);
     FACEWorldObject Cache;Cache.Guid=1078;Cache.WeenieClassId=25957;Cache.Name=TEXT("Shreth-Gnawed Corpse");
     Cache.Position=PlayerPosition;Cache.bHasPosition=true;Cache.ItemUseable=48;Objects.Add(Cache.Guid,Cache);
     Decision=TickQuest();

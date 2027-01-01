@@ -52,7 +52,18 @@ namespace ACEAutoQuest
         const TCHAR* Reply;
         const TCHAR* Alternate=nullptr;
     };
-    struct FQuest
+    struct FSearchRoute
+    {
+        TArray<FVector2D> Patrol;
+        // The package revision owns the shared outdoor routes.
+        TArray<TConstArrayView<FVector2D>> AdditionalPatrols;
+        TConstArrayView<FVector2D> Area(int32 Number) const
+        {
+            return Number==0?TConstArrayView<FVector2D>(Patrol):AdditionalPatrols[Number-1];
+        }
+    };
+    const FSearchRoute* ObjectiveSearch(uint32 Target);
+    struct FQuest : FSearchRoute
     {
         FString Name, Flag, Counter;
         int32 MinLevel;
@@ -61,7 +72,6 @@ namespace ACEAutoQuest
         FVector2D Meeting;
         TArray<FTarget> Targets;
         int32 Required;
-        TArray<FVector2D> Patrol;
         TArray<FString> Accepted;
         FString Reward, Refused;
         TArray<FGateStep> Gates={};
@@ -106,6 +116,15 @@ namespace ACEAutoQuest
     TConstArrayView<FVector> AvoidDoors(uint32 Block);
     TConstArrayView<FGateStep> ExitControls();
     struct FChoice { int32 Index,Offer; };
+    // Series occupy a separate picker namespace. FRun always uses real quest indices.
+    struct FQuestSeries
+    {
+        FString Name,Description;
+        TArray<FChoice> Steps;
+    };
+    inline int32 SeriesSelection(int32 I){return -2-I;}
+    TConstArrayView<FQuestSeries> QuestSeries();
+    const FQuestSeries* SeriesFor(int32 Selection);
     // Only used when the exact selected proof or old token is absent.
     FChoice AcquisitionChoice(int32 Index,int32 Offer);
     FVector2D Map(uint32 Block,double X,double Y);
@@ -158,6 +177,7 @@ namespace ACEAutoQuest
         uint32 Camp=0; // Some haft classes drop in more than one camp.
         const FContactStep* Contact=nullptr; // Points into the immutable catalog.
         const FGateStep* Mechanism=nullptr;
+        uint32 Search=0;
     };
     namespace Tower
     {
@@ -310,7 +330,15 @@ namespace ACEAutoQuest
         int32 Offer=0, ItemGuid=0, ResultBefore=0, BonusBefore=0, StackBefore=0;
         int32 Followup=INDEX_NONE, FinalChoice=INDEX_NONE;
         double WaitingAtSpawn=0;
-        bool Patrolling=false;
+        bool Patrolling=false,Transferring=false,SurveyProgress=false;
+        int32 SearchArea=0;
+        uint32 SearchTarget=0;
+        int32 SearchObject=0;
+        const FSearchRoute& SearchRoute() const;
+        TSet<int32> Surveyed;
+        TOptional<FVector2D> LastAreaCheck;
+        void ResetSearch();
+        bool NextArea(double Now);
         TSet<int32> Searched,EmptyChests;
         int32 BlockedPoints=0;
         FVector2D SearchPosition=FVector2D::ZeroVector;
@@ -414,6 +442,8 @@ struct FACEAutoQuestState
     void Finish(const FString& Reason);
     bool Checking(double Now) const;
     void RecordReward(int64 UnixNow);
+    int32 NextStep(const ACEAutoQuest::FQuestSeries& Series) const;
+    FString Progress(const ACEAutoQuest::FQuestSeries& Series) const;
     FString Blocked(int32 Index,int32 Level,int64 UnixNow) const;
     void Observe(const FString& Text,const FString& Sender,int32 Type,double Now);
 };

@@ -37,7 +37,7 @@ public:
                 .Tag(TEXT("AutoQuest.Picker")).IsEnabled_Lambda([this]{return !State->Running;})
                 .OnGetMenuContent(this,&SAutoQuestPanel::Menu).ButtonContent()
                 [SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",15))
-                .AutoWrapText(true).Text_Lambda([this]{return FText::FromString(Selected()?Selected()->DisplayName():TEXT("Choose a quest..."));})]]
+                .AutoWrapText(true).Text_Lambda([this]{return FText::FromString(Series()?Series()->Name:Selected()?Selected()->DisplayName():TEXT("Choose a quest..."));})]]
             +SVerticalBox::Slot().AutoHeight().Padding(0,3)[SAssignNew(OfferPicker,SACEPluginComboButton)
                 .Tag(TEXT("AutoQuest.TurnIn")).ComboButtonStyle(&Style->Combo)
                 .Visibility_Lambda([this]{return Selected()&&Selected()->Offers.Num()>1?EVisibility::Visible:EVisibility::Collapsed;})
@@ -51,6 +51,13 @@ public:
                     .AutoWrapText(true).ColorAndOpacity(QuestMuted).Text_Lambda([this]
                     {
                         const auto* Q=Selected();
+                        if(const auto* Group=Series())
+                        {
+                            FString Text=State->Progress(*Group);
+                            if(!State->Running&&State->NextStep(*Group)!=INDEX_NONE)
+                                Text+=TEXT("\n")+(Group->Description.IsEmpty()?FString(TEXT("Runs in order. Skips credited quests and checks requirements before each start.")):Group->Description);
+                            return FText::FromString(Text);
+                        }
                         if(!Q)return FText::FromString(TEXT("Search by quest, monster or contact. UCM runs the route and stops after a confirmed reward."));
                         if(Q->PalenqualWeapon())return FText::FromString(TEXT("Uses an unfinished weapon from your packs or hunts Hea Temenua for the base. Collects missing rubble, trades with Aun Ngationa and permanently attaches the three fetishes."));
                         if(!Q->Gates.IsEmpty())return FText::FromString(TEXT("Level 40+. Find the crest, get Yalik's key and solve the tower. Bring pack space, enough Jump for broken stairs and a Facility Hub Portal Gem. This trades both journals and spends all three tassels on Ufet's rewards."));
@@ -120,12 +127,12 @@ public:
                     .AutoWrapText(true).ColorAndOpacity(QuestGold).Text_Lambda([this]
                     {
                         FString Label=State->Status;
-                        if(!State->Running&&Host.IsValid()&&Selected())
+                        if(!State->Running&&Host.IsValid()&&(Selected()||Series()))
                         {
                             const FString Block=Host->AutoQuestRestriction(State->Selected);
                             if(!Block.IsEmpty()&&Block!=Label)Label+=(Label.IsEmpty()?TEXT(""):TEXT("\n"))+Block;
                         }
-                        if(Label.IsEmpty())Label=Selected()?TEXT("Ready to start with UCM"):TEXT("No quest selected");
+                        if(Label.IsEmpty())Label=(Selected()||Series())?TEXT("Ready to start with UCM"):TEXT("No quest selected");
                         if(State->Running&&Host.IsValid())for(const auto& P:Host->Plugins)
                             if(P->Id==TEXT("ucm")&&!P->Status.IsEmpty()&&P->Status!=Label)Label+=TEXT("\n")+P->Status;
                         return FText::FromString(Label);
@@ -155,7 +162,7 @@ public:
                 [SNew(SACEPluginText).Text(FText::FromString(TEXT("Try /ls if stuck with an unknown bind")))]]
             +SVerticalBox::Slot().AutoHeight()[SNew(SACEPluginButton).ButtonStyle(&Style->Button).ContentPadding(FMargin(8,5))
                 .Tag(TEXT("AutoQuest.Complete")).HAlign(HAlign_Center)
-                .IsEnabled_Lambda([this]{return Host.IsValid()&&(State->Running||(Selected()&&Host->AutoQuestRestriction(State->Selected).IsEmpty()));})
+                .IsEnabled_Lambda([this]{return Host.IsValid()&&(State->Running||((Selected()||Series())&&Host->AutoQuestRestriction(State->Selected).IsEmpty()));})
                 .OnClicked_Lambda([this]
                 {
                     if(Host.IsValid())
@@ -225,13 +232,14 @@ private:
         const auto& All=ACEAutoQuest::Catalog();
         return All.IsValidIndex(State->Selected)?&All[State->Selected]:nullptr;
     }
+    const ACEAutoQuest::FQuestSeries* Series() const {return ACEAutoQuest::SeriesFor(State->Selected);}
     FReply Select(int32 Index)
     {
         if(Host.IsValid()&&!State->Running&&Host->AutoQuestRestriction(Index,false).IsEmpty())
         {
             State->Selected=Index;
             LoadFetishes();
-            State->SelectedOffer=Selected()->Offers.Num()>1?INDEX_NONE:0;
+            State->SelectedOffer=Selected()&&Selected()->Offers.Num()>1?INDEX_NONE:0;
             State->Status.Empty();Picker->SetIsOpen(false);
         }
         return FReply::Handled();
@@ -285,6 +293,24 @@ private:
         Rows->ClearChildren();
         const auto& All=ACEAutoQuest::Catalog();
         TArray<FString> Terms;Query.ToString().ParseIntoArrayWS(Terms);
+        const auto Groups=ACEAutoQuest::QuestSeries();
+        for(int32 N=0;N<Groups.Num();++N)
+        {
+            const auto& Group=Groups[N];
+            if(Terms.ContainsByPredicate([&](const FString& Term){return !Group.Name.Contains(Term)&&!Group.Description.Contains(Term);}))continue;
+            const int32 I=ACEAutoQuest::SeriesSelection(N);
+            Rows->AddSlot().Padding(0,2)[SNew(SACEPluginButton).ButtonStyle(&Style->Button).HAlign(HAlign_Left)
+                .OnClicked(this,&SAutoQuestPanel::Select,I)
+                .IsEnabled_Lambda([this,I]{return Host.IsValid()&&Host->AutoQuestRestriction(I,false).IsEmpty();})
+                [SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Regular",13)).AutoWrapText(true)
+                    .Text_Lambda([this,I]
+                    {
+                        const auto* Entry=ACEAutoQuest::SeriesFor(I);
+                        if(!Entry)return FText::GetEmpty();
+                        const FString Block=Host.IsValid()?Host->AutoQuestRestriction(I,false):TEXT("Unavailable");
+                        return FText::FromString(Entry->Name+(Block.IsEmpty()?FString():TEXT("  •  ")+Block));
+                    })]];
+        }
         TArray<int32> Order;
         for(int32 I=0;I<All.Num();++I)Order.Add(I);
         Order.Sort([&](int32 L,int32 R){return All[L].DisplayName()<All[R].DisplayName();});

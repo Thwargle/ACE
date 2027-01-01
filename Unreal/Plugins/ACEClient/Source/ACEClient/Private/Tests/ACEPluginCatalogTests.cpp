@@ -255,8 +255,35 @@ bool FACEPluginCatalogTest::RunTest(const FString&)
             const FString Before=PackageRoot();
             TestFalse(TEXT("Reject broken planner"),ReplacePlanner(TEXT("return function(")));
             TestEqual(TEXT("Keep last working planner"),ActiveDirectory(Root,Quest->Id),Before);
+            // Replace the menu and order with package data only. Reject a bad
+            // reference atomically and keep the previous planner and series.
+            const auto Files=Bundle->GetObjectField(TEXT("files"));
+            FString CatalogText;
+            if(!FBase64::Decode(Files->GetStringField(TEXT("data/catalog.json")),CatalogText))return false;
+            TSharedPtr<FJsonObject> Fixture;
+            if(!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(CatalogText),Fixture))return false;
+            const auto OriginalGroup=Fixture->GetObjectField(TEXT("FacilityHubRun"));
+            Fixture->RemoveField(TEXT("FacilityHubRun"));
+            const auto& OriginalSteps=OriginalGroup->GetArrayField(TEXT("Steps"));
+            const auto NewGroup=MakeShared<FJsonObject>();
+            Fixture->SetObjectField(TEXT("SamplerRun"),NewGroup);
+            NewGroup->SetStringField(TEXT("Name"),TEXT("Test pair"));
+            auto ChangeSteps=[&](int32 L,int32 R)
+            {
+                NewGroup->SetArrayField(TEXT("Steps"),{OriginalSteps[L],OriginalSteps[R]});
+                FString Updated;
+                FJsonSerializer::Serialize(Fixture.ToSharedRef(),TJsonWriterFactory<TCHAR,TCondensedJsonPrintPolicy<TCHAR>>::Create(&Updated));
+                Files->SetStringField(TEXT("data/catalog.json"),FBase64::Encode(Updated));
+            };
+            ChangeSteps(2,2);
+            TestFalse(TEXT("Reject duplicate credit"),ReplacePlanner(TEXT("return function(s) return {} end")));
+            TestTrue(TEXT("Keep previous series after failed install"),PackageRoot()==Before&&QuestSeries().Num()==1&&QuestSeries()[0].Steps.Num()==22);
+            ChangeSteps(2,0);
             if(!TestTrue(TEXT("Activate revised planner"),ReplacePlanner(TEXT("return function(s) return {state={steps={{kind='collect',output=1248,count=3}}}} end"))))return false;
             TestTrue(TEXT("Use new immutable revision"),PackageRoot()!=Before&&Host->Find(Quest->Id)&&Host->Find(Quest->Id)->Enabled);
+            TestTrue(TEXT("Plugin Manager replaces picker and order without a client restart"),QuestSeries().Num()==1&&
+                QuestSeries()[0].Name==TEXT("Test pair")&&QuestSeries()[0].Steps.Num()==2&&
+                ACEAutoQuest::Catalog()[QuestSeries()[0].Steps[0].Index].Flag==TEXT("fachubmosswartcamp"));
             FSequence NewPlan;
             NewPlan.Plan(0,0,{},0);
             TestTrue(TEXT("Plan comes from installed Lua"),NewPlan.Error.IsEmpty()&&NewPlan.Current()&&

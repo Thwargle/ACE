@@ -122,7 +122,7 @@ void FRun::LocateHive(const FACEPosition& Position,const TMap<int32,FACEWorldObj
     Seq.Steps.Swap(Seq.Cursor,Pick);
     Seq.HivePortal=Portal;
     Seq.Objective={};Seq.Destination={};
-    Patrolling=false;Patrol=0;SightId=SightRoom=0;Searched.Reset();Defense={};
+    ResetSearch();Patrol=0;SightId=SightRoom=0;Defense={};
     Change(EPhase::Hunt,Now);
     if(Portal)
     {
@@ -287,6 +287,17 @@ static int32 FindOffering(UACEClientSubsystem* Client,const FOffer& Offer,bool I
     for(const auto& Pair:Client->GetSession()->GetWorldObjects())
         if(Eligible(Client,Pair.Value,Offer,Inspection))return Pair.Key;
     return 0;
+}
+
+static FChoice SeriesChoice(UACEClientSubsystem* C,FChoice Preferred)
+{
+    const auto& Q=Catalog()[Preferred.Index];
+    const auto& Offers=Q.Offers;
+    // Use a proof already carried only if it will be returned to the player.
+    if(Q.HubCell&&Offers.Num()>1)
+        for(int32 I=0;I<Offers.Num();++I)
+            if(FindOffering(C,Offers[I],true))return {Preferred.Index,I};
+    return Preferred;
 }
 
 static FChoice ResolveChoice(UACEClientSubsystem* C,int32 Index,int32 Offer)
@@ -588,6 +599,16 @@ FString UACEPluginSubsystem::AutoQuestRestriction(int32 Index,bool CheckOffer) c
         AutoQuest->Server!=C->GetServerName())return TEXT("Refresh timers for this character");
     const auto& A=*AutoQuest;
     if(A.Checking(FPlatformTime::Seconds()))return TEXT("Checking quest timers...");
+    const auto* Series=ACEAutoQuest::SeriesFor(Index);
+    int32 OfferIndex=A.SelectedOffer;
+    if(Series)
+    {
+        const int32 Step=A.NextStep(*Series);
+        if(Step==INDEX_NONE)return A.Progress(*Series);
+        const auto Choice=CheckOffer?ACEAutoQuest::SeriesChoice(C,Series->Steps[Step]):Series->Steps[Step];
+        Index=Choice.Index;
+        OfferIndex=Choice.Offer;
+    }
     const int64 UnixNow=FDateTime::UtcNow().ToUnixTimestamp();
     const int32 Level=C->GetPlayerVitalsView().Level;
     const FString Block=A.Blocked(Index,Level,UnixNow);
@@ -673,8 +694,8 @@ FString UACEPluginSubsystem::AutoQuestRestriction(int32 Index,bool CheckOffer) c
     }
     if(CheckOffer&&!Quest.Offers.IsEmpty()&&!Stock.WeaponId)
     {
-        if(!Quest.Offers.IsValidIndex(A.SelectedOffer))return TEXT("Choose a turn-in first");
-        const auto Choice=ACEAutoQuest::ResolveChoice(C,Index,A.SelectedOffer);
+        if(!Quest.Offers.IsValidIndex(OfferIndex))return TEXT("Choose a turn-in first");
+        const auto Choice=ACEAutoQuest::ResolveChoice(C,Index,OfferIndex);
         const auto& Route=ACEAutoQuest::Catalog()[Choice.Index];
         const auto& Offer=Route.Offers[Choice.Offer];
         if(Route.GatherAll||Route.NPC==9056||!ACEAutoQuest::FindOffering(C,Offer,Route.HubCell!=0))
@@ -696,8 +717,8 @@ FString UACEPluginSubsystem::AutoQuestRestriction(int32 Index,bool CheckOffer) c
     }
     if(!ACEAutoQuest::CanTravelTo(Here.CellId))
     {
-        const auto* Site=Quest.Offers.IsValidIndex(A.SelectedOffer)?
-            ACEAutoQuest::CollectionSite(Quest.Offers[A.SelectedOffer].WCID):nullptr;
+        const auto* Site=Quest.Offers.IsValidIndex(OfferIndex)?
+            ACEAutoQuest::CollectionSite(Quest.Offers[OfferIndex].WCID):nullptr;
         auto* Terrain=GetGameInstance()->GetSubsystem<UACEDatSubsystem>();
         if(!ACEAutoQuest::InCollection(Here.CellId)&&(!Site||!Site->Contains(Here.CellId))&&(!Terrain||uint16(Here.CellId)<256||!Terrain->IsBuildingInteriorEnvCell(Here.CellId,100.f)))
             return TEXT("Start outdoors, in a building, in Town Network or in Facility Hub");
@@ -706,22 +727,30 @@ FString UACEPluginSubsystem::AutoQuestRestriction(int32 Index,bool CheckOffer) c
     if(ACEOlthoi::IsHeritage(C->GetPlayerVitalsView().HeritageGroup))return TEXT("Quest dialogue unavailable to Olthoi");
     if(auto P=Find(TEXT("ucm"));!P||!P->Enabled||!P->bBundledUCM)return TEXT("Enable the official UCM in Plugin Manager");
     for(const auto& P:Plugins)
-        if(P->Running&&!P->LocalService&&!P->Companion)return TEXT("Stop ")+P->Id+TEXT(" first");
+        if(P->Running&&!P->LocalService&&!P->Companion&&
+            !(Series&&A.Running&&ACEAutoQuest::SeriesFor(A.Selected)==Series&&P->Id==TEXT("ucm")))
+            return TEXT("Stop ")+P->Id+TEXT(" first");
     return {};
 }
 
-void UACEPluginSubsystem::BeginAutoQuest(int32 Index)
+static void SetUpQuestRun(FACEAutoQuestState& A,UACEClientSubsystem* C,const FACEPosition& Position)
 {
     using namespace ACEAutoQuest;
-    const auto Panel=Find(TEXT("autoquest"));
-    if(!Panel||!Panel->Enabled||!AutoQuest||AutoQuest->Running)return;
-    auto& A=*AutoQuest;
-    A.Status=AutoQuestRestriction(Index);
-    if(!A.Status.IsEmpty())return;
-    auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
-    A.LoadPortalLinks(UserDirectory());
-    const auto Choice=ResolveChoice(C,Index,A.SelectedOffer);
-    A.Selected=Index;A.Run={};A.Run.Index=Choice.Index;A.Run.Offer=Choice.Offer;
+    const auto* Series=SeriesFor(A.Selected);
+    FChoice Pick{A.Selected,A.SelectedOffer};
+    if(Series)
+    {
+        const int32 Step=A.NextStep(*Series);
+        if(!Series->Steps.IsValidIndex(Step)){A.Status=A.Progress(*Series);return;}
+        Pick=SeriesChoice(C,Series->Steps[Step]);
+    }
+    const int32 Index=Pick.Index;
+    const auto Choice=ResolveChoice(C,Index,Pick.Offer);
+    // Keep one NPC subscription and UCM session across all assignments.
+    const auto Dialogue=A.Run.Dialogue;
+    const auto Revision=A.Run.Revision;
+    A.Run={};A.Run.Dialogue=Dialogue;A.Run.Revision=Revision;
+    A.Run.Index=Choice.Index;A.Run.Offer=Choice.Offer;
     const auto& Selected=Catalog()[Choice.Index];
     if(const int32 Stage=Selected.Preparation(Choice.Offer);Stage!=INDEX_NONE&&
         !FindOffering(C,Selected.Offers[Choice.Offer],Selected.HubCell!=0))
@@ -731,7 +760,7 @@ void UACEPluginSubsystem::BeginAutoQuest(int32 Index)
     }
     if(Selected.Research())
     {
-        A.Run.Sequence.Plan(Index,0,QuestStock(C),WaypointPlayerPosition().CellId,A.Stamps.FindRef(TEXT("jondorturnin")).Count);
+        A.Run.Sequence.Plan(Index,0,QuestStock(C),Position.CellId,A.Stamps.FindRef(TEXT("jondorturnin")).Count);
         if(A.Run.Sequence.NeedsSpirits)
         {
             A.Run.Followup=Index;
@@ -753,7 +782,7 @@ void UACEPluginSubsystem::BeginAutoQuest(int32 Index)
         A.Run.ItemGuid=FindOffering(C,Q.Offers[A.Run.Offer],Q.HubCell!=0);
         if(Q.GatherAll||!A.Run.ItemGuid||Q.NPC==9056)
         {
-            A.Run.Sequence.Plan(A.Run.Index,A.Run.Offer,DeliveryStock(C,A,Q),WaypointPlayerPosition().CellId);
+            A.Run.Sequence.Plan(A.Run.Index,A.Run.Offer,DeliveryStock(C,A,Q),Position.CellId);
             if(Q.FullSet||A.Run.Sequence.Current())A.Run.ItemGuid=0;
         }
         if(Q.TrophyHunt()&&!Q.Prerequisite.IsEmpty()&&A.Run.ItemGuid&&A.Received)
@@ -773,18 +802,33 @@ void UACEPluginSubsystem::BeginAutoQuest(int32 Index)
     {
         A.Run.Kills=Stamp->Count;
         First=Stamp->Count==Q.Required?EPhase::Return:EPhase::Hunt;
-        const auto Here=ACEWaypoint::Coordinates(WaypointPlayerPosition());
+        const auto Here=ACEWaypoint::Coordinates(Position);
         for(int I=1;I<Q.Patrol.Num();++I)
             if(Meters(Here,Q.Patrol[I])<Meters(Here,Q.Patrol[A.Run.Patrol]))A.Run.Patrol=I;
     }
     if(Q.Research())First=EPhase::Hunt;
     if(First==EPhase::Meet&&!Q.Contacts.IsEmpty()&&A.Stamps.FindRef(Q.Prerequisite).Count<1)
     {
-        A.Run.Sequence.Plan(A.Run.Index,A.Run.Offer,{},WaypointPlayerPosition().CellId);
+        A.Run.Sequence.Plan(A.Run.Index,A.Run.Offer,{},Position.CellId);
         if(A.Run.Sequence.Current())First=EPhase::Hunt;
     }
     if(!A.Run.Sequence.Error.IsEmpty()){A.Status=A.Run.Sequence.Error;return;}
     A.Run.Change(First,A.Run.Started);
+}
+
+void UACEPluginSubsystem::BeginAutoQuest(int32 Index)
+{
+    using namespace ACEAutoQuest;
+    const auto Panel=Find(TEXT("autoquest"));
+    if(!Panel||!Panel->Enabled||!AutoQuest||AutoQuest->Running)return;
+    auto& A=*AutoQuest;
+    A.Status=AutoQuestRestriction(Index);
+    if(!A.Status.IsEmpty())return;
+    auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+    A.LoadPortalLinks(UserDirectory());
+    A.Selected=Index;
+    SetUpQuestRun(A,C,WaypointPlayerPosition());
+    if(!A.Status.IsEmpty())return;
     A.Running=true;
     if(!Start(TEXT("ucm"))){A.Finish(TEXT("Unable to start UCM. ")+Notice);return;}
     A.Status=TEXT("Planning from the current position...");
@@ -962,7 +1006,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         if(Intro&&!Q.Prerequisite.IsEmpty())A.Stamps.Add(Q.Prerequisite,FStamp{1,1,UnixNow,0});
         if(Briefing)A.Stamps.Add(HubQuest.Access,FStamp{1,1,UnixNow,0});
         Seq.Advance();
-        if(Seq.FinishedWeapon){Run.Patrolling=false;Run.Searched.Reset();Run.SightId=0;Run.Defense={};}
+        if(Seq.FinishedWeapon||Run.SearchTarget){Run.ResetSearch();Run.SightId=0;Run.Defense={};}
         Run.Change(Intro&&!Seq.Current()?EPhase::Meet:EPhase::Hunt,Now);Run.Patrol=0;Run.Teleport=INDEX_NONE;Run.ItemGuid=0;
         Run.Avoid.Reset();Run.Tried.Reset();Run.KeyUsed=Run.Inspected=0;
         return Hold();
@@ -1203,6 +1247,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         if(Kind==ETask::Collect&&Seq.Destination.Portal==9110&&!Trial)return Halt(TEXT("Training grounds entry not confirmed."));
     }
     const bool Search=Task&&(Task->Output==9026||Task->Output==9098||(Task->Kind==ETask::Attune&&Block!=0x177b));
+    int32 FoundObject=0;
     if(Crest&&!Run.Sent&&!Run.WaitingForPortal)
     {
         auto Next=Tower::CrestSearch(Run.Patrol);
@@ -1215,7 +1260,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             if(Distance>=Best)continue;
             Next.Cell=O.Position.CellId;Next.Point=O.Position.Location;
             Next.Outside=ACEWaypoint::Coordinates(O.Position);
-            Next.Chest=25957;Best=Distance;
+            Next.Chest=25957;Best=Distance;FoundObject=Pair.Key;
         }
         if(Next.Cell!=Seq.Destination.Cell||Meters(Next.Outside,Seq.Destination.Outside)>1.)
             Run.Change(EPhase::Hunt,Now);
@@ -1234,6 +1279,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             const double Distance=Meters(Here,ACEWaypoint::Coordinates(O.Position));
             if(Distance>=Best)continue;
             Next.Cell=O.Position.CellId;Next.Point=O.Position.Location;Next.Outside=ACEWaypoint::Coordinates(O.Position);
+            FoundObject=Pair.Key;
             if(Wanted==7980)Next.Creature=O.WeenieClassId;
             Best=Distance;
         }
@@ -1258,8 +1304,23 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     const bool GatherRubble=Seq.FinishedWeapon&&Task&&Task->Kind==ETask::Collect;
     const bool FindHive=GatherRubble&&!InsideSite&&!ExitHive&&!Seq.HivePortal;
     const bool TradeRubble=Seq.FinishedWeapon&&Task&&Task->Kind==ETask::Exchange;
-    // No fixed marker grants entry to a random hive. Walk the plateau
-    // patrol until LocateHive has an actual requested portal to approach.
+    // A package can supply an outdoor circuit for an intermediate objective.
+    // The live object still owns interaction range, identification and receipt.
+    const uint32 Survey=FindHive?Seq.Destination.Portal:((Crest||Search)?Task->Search:0);
+    if(Survey&&ObjectiveSearch(Survey))
+    {
+        Run.SearchTarget=Survey;
+        if(!Run.Sent&&!Run.WaitingForPortal&&!Run.WaitingForGateway&&Run.SearchObject!=FoundObject)
+        {
+            Run.SearchObject=FoundObject;
+            Run.Change(EPhase::Hunt,Now);
+        }
+        if(!Run.SearchObject)Site=nullptr;
+    }
+    else if(Run.SearchTarget)
+    {
+        Run.ResetSearch();Run.Patrol=0;
+    }
     if(FindHive)Site=nullptr;
     if(Q.Gates.IsEmpty()&&!InDungeon&&!CanTravelTo(Position.CellId)&&!Building(Position.CellId))
         return Halt(TEXT("Left the supported route. Restart outdoors."));
@@ -1312,6 +1373,16 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             Run.Reward=false;Run.Change(EPhase::Return,Now);
             A.Status=TEXT("Taking ")+FinishQuest.Offers[Run.Offer].Item+TEXT(" to ")+FinishQuest.Contact;
             Intent=MakeShared<FJsonObject>();return true;
+        }
+        if(const auto* Series=SeriesFor(A.Selected))
+        {
+            if(A.NextStep(*Series)==INDEX_NONE)return Halt(A.Progress(*Series));
+            A.Status=AutoQuestRestriction(A.Selected);
+            if(!A.Status.IsEmpty())return false;
+            SetUpQuestRun(A,C,Position);
+            if(!A.Status.IsEmpty())return false;
+            A.Status=Q.DisplayName()+TEXT(" confirmed. Planning the next assignment...");
+            return Hold();
         }
         return Halt(Q.DisplayName()+TEXT(" complete. Reward confirmed by ")+Q.Contact+TEXT("."));
     }
@@ -1540,7 +1611,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         Run.Sent=0;
     }
     const bool LeaveTimaru=Hunt&&Run.Fetishes&&(!Task||FindHive)&&Timaru::OnPlateau(Position);
-    const bool Searching=Hunt&&(!Task||FindHive)&&!Q.Targets.IsEmpty()&&!LeaveTimaru&&
+    const bool Searching=Hunt&&(((!Task||FindHive)&&!Q.Targets.IsEmpty())||(Run.SearchTarget&&!Site))&&!LeaveTimaru&&
         (Outdoor(Position)||Building(Position.CellId));
     if(Searching)Run.EnterPatrol(Here,Now);
     const uint32 Attacker=Searching&&Now-Session->GetLastAttackerTimeSeconds()<=4.
@@ -1691,11 +1762,12 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     }
     if(Run.Plan.IsEmpty())
     {
-        if(Hunt&&!Site&&!Q.Patrol.IsValidIndex(Run.Patrol))return Halt(TEXT("No acquisition route for this item."));
+        const auto SearchPoints=Run.SearchRoute().Area(Run.SearchArea);
+        if(Hunt&&!Site&&!SearchPoints.IsValidIndex(Run.Patrol))return Halt(TEXT("No acquisition route for this item."));
         const auto StopPoint=Site?Site->Stop(Run.Patrol):FCollectionSite::FStop{};
         const bool VisitKeeper=(!Hunt||TradeRubble)&&Timaru::NeedsPassage(Q,Position);
         const FVector2D Goal=VisitKeeper?Timaru::Entrance():Hunt&&Site?(InsideSite?Map(StopPoint.Cell>>16,StopPoint.Point.X,StopPoint.Point.Y):Site->Outside):
-            Run.SightId?Run.SightPoint:(Hunt?Q.Patrol[Run.Patrol]:Q.Meeting);
+            Run.SightId?Run.SightPoint:(Hunt?SearchPoints[Run.Patrol]:Q.Meeting);
         const bool ToSchool=Q.NPC==9056&&(!Hunt||(Task&&(Task->Output==9063||
             Task->Kind==ETask::Exchange||Task->Kind==ETask::EnterTrial)));
         const bool DirectReturn=(InDungeon&&(!InsideSite||!Hunt))||(ToSchool&&Block!=0xbc11);
@@ -1814,6 +1886,11 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             return true;
         }
         Run.Recovering=false;
+        if(Run.Plan.IsEmpty()&&Run.Transferring&&Run.NextArea(Now))
+        {
+            A.Status=Progress+TEXT(" • Trying another reachable hunting area");
+            return Hold();
+        }
         if(Run.Plan.IsEmpty())return Halt(TEXT("Waypoint found no connected outdoor route to ")+ACEWaypoint::Format(Goal));
         if(Run.NetworkCell&&Run.Travel.Kind==ETravel::None&&(Run.Plan[0].TravelExit||Briefing||Q.HubCell||InsideSite))
         {
@@ -1905,8 +1982,8 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     // Search points aren't interaction targets. Don't squeeze up to a cliff
     // or backtrack to touch an exact coordinate in a surveyed area.
     const bool RoomTarget=Run.Patrolling&&Run.SightId&&Run.SightRoom&&!Portal;
-    const bool SingleSpawn=Run.Patrolling&&!Site&&Q.Patrol.Num()==1;
-    if(Run.Patrolling&&!Portal&&Meters(Here,Goal)<=((Run.SightId||SingleSpawn)?4.:28.)&&
+    const bool SingleSpawn=Run.Patrolling&&!Site&&!Run.SearchTarget&&Q.Patrol.Num()==1&&Q.AdditionalPatrols.IsEmpty();
+    if(Run.Patrolling&&!Run.SearchObject&&!Portal&&Meters(Here,Goal)<=((Run.SightId||SingleSpawn)?4.:28.)&&
        (!RoomTarget||(uint32(Position.CellId)==Run.SightRoom&&FMath::Abs(Position.Location.Z-Run.SightZ)<1.5)))
     {
         // Cycling a one-point search resets the progress timer every tick
@@ -2230,7 +2307,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         Run.Walk.Reset();
         if(Seq.UnseenGate)return Halt(TEXT("Could not verify the previous linked door."));
         if(!AtNoble&&Now-Run.LastProgress>110.)return Halt(Offer->Item+TEXT(" unavailable at the collection site."));
-        if(Search)
+        if(Search&&!Run.SearchTarget)
         {
             if(!Run.WaitingAtSpawn)Run.WaitingAtSpawn=Now;
             if(Now-Run.WaitingAtSpawn>=(Site->Creature?8.:2.)&&(!Seq.Pending&&!Run.Sent))
@@ -2406,7 +2483,8 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             if(!Run.WaitingAtSpawn)Run.WaitingAtSpawn=Now;
             if(Now-Run.WaitingAtSpawn>4.)
             {
-                Run.EmptyChests.Add(Chest);++Run.Patrol;
+                Run.EmptyChests.Add(Chest);
+                if(!Run.SearchTarget)++Run.Patrol;
                 Run.Change(EPhase::Hunt,Now);return Hold();
             }
             return Hold();

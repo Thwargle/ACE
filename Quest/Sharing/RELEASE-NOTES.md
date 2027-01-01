@@ -1,25 +1,27 @@
-# AC:Unreal / AC:VR v191
+# AC:Unreal / AC:VR v192
 
-Windows, PC VR, Linux, Android and Quest share version **2026.12.31.191**.
+Windows, PC VR, Linux, Android and Quest share version **2026.12.31.192**.
 
-**Update the client first.** At login, open **Plugin Manager**, install or update **Auto Quest 0.2.1** and **UCM 0.7.7**, then enable both under **Installed**. Open Auto Quest from the parchment and quill icon. Choose a Facility Hub assignment and proof, then press **Complete**.
+**Update the client first.** At login, open **Plugin Manager** and update to **Auto Quest 0.2.3** and **UCM 0.7.7** or later. Enable both under **Installed**. Open the parchment and quill icon in game.
 
-## Facility Hub
+## All Facility Hub Quests in Order
 
-- Auto Quest can now pursue all 22 Warden assignments. Hammer of Lightning starts at Bellig Tower Base. Blackmire Lore follows the stairs and wall in Arwic to reach the translator.
-- Characters approach NPCs, levers and chests from reachable positions. Routes account for targets on other floors, conversations through prison bars, doors that load later, stairs, jumps and missed landings.
-- UCM can defend while waiting for a reply or a quest target, even when the character evades the attack. Auto Quest waits for a missing target at a single spawn for up to five minutes.
-- Auto Quest finishes pickups and closes loot before traveling or combining items. It can retry a busy combine if the server rejected it and the ingredients are unchanged.
-- UCM favors trained attack skills when choosing weapons automatically. A mage can keep casting after collecting melee quest weapons. Auto Quest also respects fixed combat modes.
+Select **All Facility Hub Quests in Order** and press **Complete** once. Auto Quest runs the 22 Warden assignments in ascending level order, skips confirmed rewards and checks each assignment’s requirements before starting it. It can show the Warden an accepted proof you already have or follow the preferred route to collect one. Individual assignments and all 39 proof choices remain available.
 
-## Travel and startup
+The next assignment starts after the Warden confirms the reward. An access flag alone does not count. Press **Stop** in Auto Quest or UCM to cancel. To resume, refresh timers and start the ordered run again. It picks up at the first missing reward. Check your level, pack space and supplies before starting. Runs can consume items and portal gems.
 
-- Auto Quest remembers confirmed primary and secondary portal destinations for each character and server. It prefers a recall over spending a gem to reach the same destination. If the server omits a tie at login, cast that recall once to teach the client where it lands.
-- Routes handle arrival inside shops and walk outside before return travel when needed.
-- The desktop launcher applies its saved size before the first frame. The client recognizes verified older official Auto Quest installs from v189.
+## Outdoor searches
 
-## Live testing
+- Since v191, the Aun Ralirea search grew from 6 to 172 stops across the plateau in Auto Quest 0.2.2. Version 0.2.3 expands 268 more catalog routes, including Arctic Mattekar and Desert Cactus.
+- Auto Quest can join a nearby circuit, track which stops it has tried and search other areas before repeating. It favors walking in the current region before planning travel elsewhere. It can try another area when a route is blocked.
+- Intermediate searches cover the Decrepit Tower crest, Lyceum supplies, enemies and portal, and the hive portals used to upgrade Palenqual weapons.
 
-On Coldeve, the Warden confirmed all 22 rewards across development builds, with one proof tested per assignment. Ten finished in one run. Twelve resumed after interruptions or fixes and still need an uninterrupted run on a character without credit. Auto Quest remains a preview. Check your level, quest access, pack space and supplies before starting. Runs can consume items and portal gems.
+## Plugin updates
+
+v192 adds support for ordered runs and multiple search areas. The plugin supplies the menu entry, order, preferred proofs and search circuits. Future changes to those settings can arrive through Plugin Manager independently of a client release.
+
+## Verification
+
+Auto Quest remains a preview. We checked 493 catalog entries and 696 choices against local data and tested the ordered run with simulated rewards. The outdoor audit checks distances to possible spawn locations. Live spawns, traversable paths and server credit can vary. We have not verified an uninterrupted 22-quest run on Coldeve.
 
 [Auto Quest guide](https://github.com/Thwargle/ACE/blob/master/Unreal/Plugins/ACEClient/Docs/Plugins/AutoQuest.md) · [Results by quest](https://github.com/Thwargle/ACE/blob/master/Unreal/Plugins/ACEClient/Docs/Plugins/FacilityHubTesting.md)

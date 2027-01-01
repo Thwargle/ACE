@@ -44,6 +44,9 @@ struct FRevision
     FString Directory,Problem;
     FACEPluginVM Policy;
     TArray<FQuest> Quests;
+    TArray<FQuestSeries> Series;
+    TArray<TArray<FVector2D>> Atlas;
+    TMap<uint32,FSearchRoute> Objectives;
     TArray<FCollectionSite> Sites;
     TMap<uint32,FComponent> Components;
     TMap<uint32,uint32> Keys;
@@ -119,6 +122,60 @@ struct FRevision
             if(S.Portal&&!Camps->HasField(Name))Camps->SetNumberField(Name,S.Portal);
             Sites.Add(MoveTemp(S));
         }
+        // Shared routes are compact EW,NS pairs in the package. Parse once,
+        // even when dozens of reward choices hunt the same population.
+        for(const auto& V:Rows(Root,TEXT("PatrolAtlas")))
+        {
+            FString Line;
+            if(!V->TryGetString(Line)||Line.IsEmpty())return false;
+            auto& Path=Atlas.AddDefaulted_GetRef();
+            TCHAR* Context=nullptr;
+            for(TCHAR* Pair=FCString::Strtok(Line.GetCharArray().GetData(),TEXT(" "),&Context);
+                Pair;Pair=FCString::Strtok(nullptr,TEXT(" "),&Context))
+            {
+                TCHAR* Comma=FCString::Strchr(Pair,',');
+                if(!Comma)return false;
+                *Comma=0;
+                FVector2D P;
+                if(!LexTryParseString(P.X,Pair)||!LexTryParseString(P.Y,Comma+1)||P.ContainsNaN()||P.GetAbsMax()>102.)return false;
+                Path.Add(P);
+            }
+            if(Path.IsEmpty())return false;
+        }
+        auto ReadRoute=[&](const FRow& J,FSearchRoute& Q)
+        {
+            for(const auto& V:Rows(J,TEXT("Patrol")))
+            {
+                const FRow* Stop=nullptr;
+                FVector2D P;
+                if(!V->TryGetObject(Stop)||!(*Stop)->TryGetNumberField(TEXT("X"),P.X)||
+                    !(*Stop)->TryGetNumberField(TEXT("Y"),P.Y)||P.ContainsNaN()||P.GetAbsMax()>102.)return false;
+                Q.Patrol.Add(P);
+            }
+            TSet<int32> References;
+            for(const auto& V:Rows(J,TEXT("AdditionalPatrols")))
+            {
+                int32 Route;
+                if(Q.Patrol.IsEmpty()||!V->TryGetNumber(Route)||!Atlas.IsValidIndex(Route)||References.Contains(Route))return false;
+                References.Add(Route);
+                Q.AdditionalPatrols.Add(Atlas[Route]);
+            }
+            return true;
+        };
+        for(const auto& Entry:Rows(Root,TEXT("ObjectiveSearches")))
+        {
+            const FRow* J=nullptr;
+            FSearchRoute Route;
+            if(!Entry->TryGetObject(J)||!ReadRoute(*J,Route)||Route.Patrol.IsEmpty()||Rows(*J,TEXT("Targets")).IsEmpty())return false;
+            for(const auto& V:Rows(*J,TEXT("Targets")))
+            {
+                const FRow* Target=nullptr;
+                if(!V->TryGetObject(Target))return false;
+                const uint32 Key=Id(*Target,TEXT("WCID"));
+                if(!Key||Objectives.Contains(Key))return false;
+                Objectives.Add(Key,Route);
+            }
+        }
         for(const auto& Entry:Rows(Root,TEXT("Quests")))
         {
             auto J=Entry->AsObject();
@@ -140,7 +197,7 @@ struct FRevision
                 if(!Q.Access.StartsWith(TEXT("fachub"))||Q.Briefing.NPC!=Q.NPC||Q.Briefing.Cell!=Q.HubCell||!*Q.Briefing.Reply)return false;
             }
             for(const auto& V:Rows(J,TEXT("Accepted")))Q.Accepted.Add(V->AsString());
-            for(const auto& V:Rows(J,TEXT("Patrol")))Q.Patrol.Add(XY(V->AsObject()));
+            if(!ReadRoute(J,Q))return false;
             for(const auto& V:Rows(J,TEXT("Targets")))
             {
                 auto R=V->AsObject();
@@ -164,6 +221,44 @@ struct FRevision
             if(Q.Research()&&Q.Contacts.Num()<11)return false;
             Quests.Add(MoveTemp(Q));
         }
+        // Optional package-defined runs. Never bind to array positions or to a
+        // particular campaign. Fail a broken update before replacing the live revision.
+        for(const auto& Field:Root->Values)
+        {
+            if(!FStringView(*Field.Key).EndsWith(TEXT("Run")))continue;
+            const FRow* Row=nullptr;
+            if(!Field.Value->TryGetObject(Row))return false;
+            FQuestSeries Group;
+            Group.Name=String(*Row,TEXT("Name")).TrimStartAndEnd();
+            Group.Description=String(*Row,TEXT("Description"));
+            if(Group.Name.IsEmpty()||Series.ContainsByPredicate([&](const auto& S){return S.Name==Group.Name;}))return false;
+            TSet<FString> Seen;
+            for(const auto& V:Rows(*Row,TEXT("Steps")))
+            {
+                const FRow* Step=nullptr;
+                if(!V->TryGetObject(Step))return false;
+                const FString Flag=String(*Step,TEXT("Flag"));
+                if(Flag.IsEmpty()||Seen.Contains(Flag))return false;
+                Seen.Add(Flag);
+                const uint32 Proof=Id(*Step,TEXT("Proof"));
+                if(!Proof&&(*Step)->HasField(TEXT("Proof")))return false;
+                FChoice Match{INDEX_NONE,0};
+                for(int32 I=0;I<Quests.Num();++I)
+                {
+                    const auto& Q=Quests[I];
+                    if(Q.Flag!=Flag||Q.PalenqualWeapon())continue;
+                    const int32 Offer=Q.Offers.IndexOfByPredicate([Proof](const FOffer& O){return O.WCID==Proof;});
+                    if(Proof?Offer==INDEX_NONE:!Q.Offers.IsEmpty())continue;
+                    if(Match.Index!=INDEX_NONE)return false;
+                    Match={I,Proof?Offer:0};
+                }
+                if(Match.Index==INDEX_NONE)return false;
+                Group.Steps.Add(Match);
+            }
+            if(Group.Steps.IsEmpty())return false;
+            Series.Add(MoveTemp(Group));
+        }
+        Series.Sort([](const auto& A,const auto& B){return A.Name<B.Name;});
         return !Quests.IsEmpty()&&!Sites.IsEmpty()&&!Components.IsEmpty();
     }
 
@@ -226,6 +321,15 @@ const FString& PackageRoot(){return Package::Active().Directory;}
 uint64 PackageRevision(){return Generation;}
 TConstArrayView<FGateStep> LinkedControls(){return Package::Active().Linked;}
 const TArray<FQuest>& Catalog(){return Package::Active().Quests;}
+const FSearchRoute* ObjectiveSearch(uint32 Target){return Package::Active().Objectives.Find(Target);}
+TConstArrayView<FQuestSeries> QuestSeries(){return Package::Active().Series;}
+const FQuestSeries* SeriesFor(int32 Selection)
+{
+    if(Selection>=INDEX_NONE)return nullptr;
+    const auto Groups=QuestSeries();
+    const int32 I=-2-Selection;
+    return Groups.IsValidIndex(I)?&Groups[I]:nullptr;
+}
 TConstArrayView<FCollectionSite> CollectionSites(){return Package::Active().Sites;}
 TConstArrayView<FGateStep> ExitControls(){return Package::Active().Exits;}
 TConstArrayView<FVector> AvoidDoors(uint32 Block)
@@ -320,6 +424,8 @@ void FSequence::Plan(int32 Index,int32 Offer,const TMap<uint32,int32>& Owned,uin
             if(!Type)return;
             FTask Step{*Type,Id(R,TEXT("output")),int32(Id(R,TEXT("count"),1)),
                 Id(R,TEXT("source")),Id(R,TEXT("target")),INDEX_NONE,Id(R,TEXT("camp"))};
+            Step.Search=Id(R,TEXT("search"));
+            if(Step.Search&&!ObjectiveSearch(Step.Search))return;
             if(Step.Count<=0||Step.Count>10000)return;
             if(*Type==ETask::Exchange)
             {

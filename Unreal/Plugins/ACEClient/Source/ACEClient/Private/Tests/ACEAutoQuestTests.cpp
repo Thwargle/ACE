@@ -1280,6 +1280,52 @@ bool FACEAutoQuestPatrolTest::RunTest(const FString&)
     }
     TestEqual(TEXT("Visit distinct search areas before repeating"),Visited.Num(),Circuit.Num());
     TestEqual(TEXT("Resume the circuit at its entry point"),Ralirea.Patrol,Start);
+    int32 HuntCount=0,Expanded=0,Stops=0;
+    for(int32 I=0;I<Quests.Num();++I)
+    {
+        const auto& Q=Quests[I];
+        if(Q.Targets.IsEmpty())continue;
+        ++HuntCount;
+        if(!TestTrue(*Q.Name,!Q.Patrol.IsEmpty()))return false;
+        if(!Q.AdditionalPatrols.IsEmpty())++Expanded;
+        for(int32 Area=0;Area<=Q.AdditionalPatrols.Num();++Area)
+        {
+            const auto Path=Q.Area(Area);
+            Stops+=Path.Num();
+            if(!TestTrue(*Q.Name,!Path.IsEmpty()))return false;
+        }
+    }
+    TestEqual(TEXT("Review every catalog hunt"),HuntCount,301);
+    TestTrue(TEXT("Distant spawn groups have independent circuits"),Expanded>0);
+    AddInfo(FString::Printf(TEXT("Checked %d hunts, %d multi-area, %d search stops"),HuntCount,Expanded,Stops));
+    for(uint32 Target:{25957u,9020u,7980u,7979u,9071u,11219u,11221u,11223u,11225u,11227u})
+    {
+        const auto* Search=ObjectiveSearch(Target);
+        TestTrue(*FString::Printf(TEXT("Intermediate search route for %u"),Target),Search&&!Search->Patrol.IsEmpty());
+    }
+    FRun Multiple;
+    Multiple.Index=Quests.IndexOfByPredicate([](const FQuest& Q){return Q.Name==TEXT("Hea Windreave");});
+    if(!TestTrue(TEXT("Check the coastal hunt"),Quests.IsValidIndex(Multiple.Index)))return false;
+    const auto& Coast=Quests[Multiple.Index];
+    if(!TestTrue(TEXT("Hunt includes separated areas"),!Coast.AdditionalPatrols.IsEmpty()))return false;
+    Multiple.Change(EPhase::Hunt,1.);
+    Multiple.EnterPatrol(Coast.Area(1)[0],2.);
+    if(!TestTrue(TEXT("Join at the nearest secondary area"),Multiple.Patrolling&&Multiple.SearchArea==1))return false;
+    int32 Total=Coast.Patrol.Num();
+    for(const auto& Area:Coast.AdditionalPatrols)Total+=Area.Num();
+    TSet<FVector2D> Checked;
+    for(int32 I=0;I<Total;++I)
+    {
+        const auto At=Coast.Area(Multiple.SearchArea)[Multiple.Patrol];
+        Multiple.EnterPatrol(At,3.+I);
+        if(!TestTrue(TEXT("Never restart an old circuit during travel"),Multiple.Patrolling&&!Checked.Contains(At)))return false;
+        Checked.Add(At);
+        if(!TestTrue(TEXT("Advance to next outdoor location"),Multiple.NextPatrolPoint(false,4.+I)))return false;
+    }
+    TestTrue(TEXT("Survey all areas without granting credit"),Checked.Num()==Total&&!Multiple.Kills);
+    Multiple.Change(EPhase::Return,Total+5.);
+    TestTrue(TEXT("Clear all area history on return"),Multiple.Surveyed.IsEmpty()&&Multiple.SearchArea==0&&!Multiple.Transferring);
+
     FRun Run;
     Run.Index=Catalog().IndexOfByPredicate([](const FQuest& Q){return Q.Matches(29353);});
     if(!TestTrue(TEXT("Arctic hunt exists"),Catalog().IsValidIndex(Run.Index)))return false;
