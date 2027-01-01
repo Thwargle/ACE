@@ -1246,13 +1246,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestPatrolTest,"ACE.Plugins.AutoQuest.
 bool FACEAutoQuestPatrolTest::RunTest(const FString&)
 {
     using namespace ACEAutoQuest;
-    // A loop around the Olthoi shortcut misses most of Hea Temenua's
-    // potential encounters. Check outer and interior cells in each region.
+    // The four Marae Plateau generators can spawn either champion.
+    // Check outer and interior cells in each region for both hunts.
     int32 PalenqualChoices=0;
-    for(const FQuest& Choice:Catalog())
+    FRun Ralirea;
+    const auto& Quests=Catalog();
+    for(int32 Index=0;Index<Quests.Num();++Index)
     {
-        if(!Choice.Matches(10951))continue;
-        ++PalenqualChoices;
+        const FQuest& Choice=Quests[Index];
+        if(Choice.Matches(10951))++PalenqualChoices;
+        else if(Choice.Matches(10950))Ralirea.Index=Index;
+        else continue;
         const FVector2D Sites[]={{-70.45,48.45},{-73.95,48.65},{-75.15,53.25},{-80.55,48.45},
             {-74.15,42.45},{-77.75,47.55},{-82.75,44.45},{-81.45,42.95},{-75.05,45.55}};
         for(const FVector2D& Site:Sites)
@@ -1260,6 +1264,22 @@ bool FACEAutoQuestPatrolTest::RunTest(const FString&)
                 Choice.Patrol.ContainsByPredicate([&](const FVector2D& Stop){return FVector2D::Distance(Stop,Site)*240.<=104.;}));
     }
     TestEqual(TEXT("All three Palenqual turn-ins search for Hea Temenua"),PalenqualChoices,3);
+    if(!TestTrue(TEXT("Hunting Aun Ralirea exists"),Quests.IsValidIndex(Ralirea.Index)))return false;
+    const auto& Circuit=Quests[Ralirea.Index].Patrol;
+    Ralirea.Change(EPhase::Hunt,1.);
+    Ralirea.EnterPatrol({-75.3,45.1},2.);
+    if(!TestTrue(TEXT("Join from the old six-point search area"),Ralirea.Patrolling))return false;
+    const int32 Start=Ralirea.Patrol;
+    TSet<FVector2D> Visited;
+    for(int32 I=0;I<Circuit.Num();++I)
+    {
+        const FVector2D Point=Circuit[Ralirea.Patrol];
+        Visited.Add(Point);
+        Ralirea.EnterPatrol(Point,3.+I);
+        if(!TestTrue(TEXT("Advance the plateau search"),Ralirea.NextPatrolPoint(false,3.+I)))return false;
+    }
+    TestEqual(TEXT("Visit distinct search areas before repeating"),Visited.Num(),Circuit.Num());
+    TestEqual(TEXT("Resume the circuit at its entry point"),Ralirea.Patrol,Start);
     FRun Run;
     Run.Index=Catalog().IndexOfByPredicate([](const FQuest& Q){return Q.Matches(29353);});
     if(!TestTrue(TEXT("Arctic hunt exists"),Catalog().IsValidIndex(Run.Index)))return false;

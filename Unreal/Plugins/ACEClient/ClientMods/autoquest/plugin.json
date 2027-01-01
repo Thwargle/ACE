@@ -3,7 +3,7 @@
   "id": "autoquest",
   "name": "Auto Quest",
   "short_name": "AQ",
-  "version": "0.2.1",
-  "description": "Use AC:Unreal v191 and UCM 0.7.7 or later for all 22 Facility Hub assignments. Includes the Bellig Tower Base route. Runs can consume items and portal gems.",
+  "version": "0.2.2",
+  "description": "Hunt Aun Ralirea across the Marescent Plateau. Includes all 22 Facility Hub assignments and their recommended order. Enable official UCM 0.7.7 or later. Runs can consume items and portal gems.",
   "permissions": []
 }

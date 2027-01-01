@@ -1,6 +1,6 @@
 # Auto Quest
 
-For all 22 Facility Hub assignments, update to **client v191 or later** first. On the login screen, open **Plugin Manager** and install or update **Auto Quest 0.2.1** and the official **UCM 0.7.7** or later. Enable both under **Installed**. Click the parchment and quill icon with the teal checkmark on the plugin bar to open Auto Quest. Enabling Auto Quest does not start UCM.
+For all 22 Facility Hub assignments, update to **client v191 or later** first. On the login screen, open **Plugin Manager** and install or update **Auto Quest 0.2.2** and the official **UCM 0.7.7** or later. Enable both under **Installed**. Click the parchment and quill icon with the teal checkmark on the plugin bar to open Auto Quest. Enabling Auto Quest does not start UCM.
 
 Quest definitions, conversation and item requirements, lever sequences, key mappings, travel links and the Lua step planner now ship in the Auto Quest package. Use **Plugin Manager** for updates to these. The client provides the picker, world and inventory observations, pathfinding, action checks and UCM integration. A change to those client services still requires a client update.
 
@@ -261,6 +261,8 @@ The planner compares walking distance and estimated travel delays using Waypoint
 For a multi-step quest, choose the final reward once. The status shows the current step and objective. Auto Quest checks your packs before planning and waits for the server to confirm each exchange, transfer or craft before advancing. If a run stops, keep the intermediate items in your packs and select the same reward again. Auto Quest rebuilds the remaining steps from your inventory. For a full armor set, if you already have every piece and stone needed to finish, you can complete the upgrades where you are with portal gems disabled.
 
 Quest progress comes from NPC replies, server kill messages and inventory changes. Auto Quest requires the return dialogue for repeatable rewards. It gives one verified Clay Figurine to Hea Arantah and waits for the skill point message and item removal. An uncertain handoff stops the run without sending the give again.
+
+**Hunting Aun Ralirea** joins a 172-point circuit near your current location and searches all four regions of the Marescent Plateau on foot. The circuit covers the same ACE encounter cells as Hea Temenua. A live sighting takes priority over the next search point. Aun Ralirea is a rare spawn, so a full circuit can finish without a sighting.
 
 ## Maintaining the catalog
 
