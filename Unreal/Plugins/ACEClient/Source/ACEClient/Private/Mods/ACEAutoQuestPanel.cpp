@@ -173,7 +173,7 @@ public:
                     return FReply::Handled();
                 })
                 [SNew(SACEPluginText).Font(FACEPluginStyle::NativeFont("Bold",15))
-                    .Text_Lambda([this]{return FText::FromString(State->Running?TEXT("Stop"):TEXT("Complete"));})]]
+                    .Text_Lambda([this]{return FText::FromString(State->ActionLabel());})]]
         ]];
     }
 private:
@@ -308,7 +308,11 @@ private:
                         const auto* Entry=ACEAutoQuest::SeriesFor(I);
                         if(!Entry)return FText::GetEmpty();
                         const FString Block=Host.IsValid()?Host->AutoQuestRestriction(I,false):TEXT("Unavailable");
-                        return FText::FromString(Entry->Name+(Block.IsEmpty()?FString():TEXT("  •  ")+Block));
+                        FString Label=Entry->Name;
+                        const auto Credit=State->SeriesProgress(*Entry);
+                        if(Credit.Partial())Label+=FString::Printf(TEXT("  •  %d/%d complete"),Credit.Completed,Entry->Steps.Num());
+                        if(!Block.IsEmpty())Label+=TEXT("  •  ")+Block;
+                        return FText::FromString(Label);
                     })]];
         }
         TArray<int32> Order;

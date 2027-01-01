@@ -385,6 +385,7 @@ void UACEPluginSubsystem::Deinitialize()
     GetGameInstance()->GetSubsystem<UACEClientSubsystem>()->OnVitalsUpdated.RemoveDynamic(this,&UACEPluginSubsystem::ObserveLedgerVitals);
     if(auto S=ObservedSession.Pin()){S->OnItemUseRequested.Remove(ItemUseHandle);S->OnUseDone.Remove(UseDoneHandle);S->OnSpellCastRequested.Remove(SpellCastHandle);S->OnPlayerTell.Remove(TellHandle);S->OnChatMessage.Remove(MetaChatHandle);S->OnCombatFeedback.Remove(CombatFeedbackHandle);}
     StopAll(TEXT("Client closing")); ReleaseLocalCosmetics(); FTSTicker::GetCoreTicker().RemoveTicker(Ticker);
+    if(AutoQuest)AutoQuest->FlushRewards(UserDirectory());
     FlushUCMLog();
     FTSTicker::GetCoreTicker().RemoveTicker(DecisionWakeTicker);DecisionWakeTicker.Reset();
     if (DesktopPanel) DesktopPanel->SaveOverlayLayout();
@@ -564,6 +565,7 @@ void UACEPluginSubsystem::Discover()
     for(const auto& P:Plugins)ChatResume.Add(P->Id,P->ChatCursor);
     StopAll(TEXT("Reloading plugins")); ReleaseLocalCosmetics(); Plugins.Reset(); Notice.Empty();
     AutoCraft.Reset();
+    if(AutoQuest)AutoQuest->FlushRewards(UserDirectory());
     AutoQuest.Reset();
     CompanionSession.Reset();CompanionPlayer=0;CompanionServer.Empty();
     const auto Plugin = IPluginManager::Get().FindPlugin(TEXT("ACEClient"));
@@ -1656,7 +1658,7 @@ bool UACEPluginSubsystem::CanPauseLootApproach(const FACEClientPlugin& P) const
     auto* PC=Cast<AACEPlayerController>(GetGameInstance()->GetFirstLocalPlayerController());
     FACEWorldObject Corpse;
     return P.IsPolicy()&&P.Running&&UseApproachOwner==P.Id&&P.WaitAction==TEXT("open_corpse")
-        &&!PendingSpell&&PC&&PC->IsUseApproachActive()&&!PC->IsWorldTransitionActive()
+        &&!PendingSpell&&PC&&PC->IsApproachingObject(P.WaitItem)&&!PC->IsWorldTransitionActive()
         &&C->GetSession()&&(!C->IsUseBusy()||C->GetSession()->IsPendingWorldUse(P.WaitItem))
         &&C->GetWorldObject(P.WaitItem,Corpse)&&Corpse.IsCorpse()&&Corpse.bHasPosition
         &&!Corpse.ContainerId&&!Corpse.WielderId;
@@ -1930,6 +1932,12 @@ bool UACEPluginSubsystem::Tick(float)
     if(FPlatformTime::Seconds()>=NextMaintenanceAt)
     {
         NextMaintenanceAt=FPlatformTime::Seconds()+.5;
+        // Coalesce the server's series of individual quest history replies.
+        if(AutoQuest&&AutoQuest->RewardsDirty&&!AutoQuest->Checking(FPlatformTime::Seconds()))
+        {
+            AutoQuest->SuggestSeries();
+            AutoQuest->FlushRewards(UserDirectory());
+        }
         if (FPlatformProperties::RequiresCookedData() && !bCleaningLogFiles && FPlatformTime::Seconds() >= NextLogReview
             && !GIsAutomationTesting && !IsRunningCommandlet() && !IsRunningDedicatedServer() && !FApp::IsUnattended()
             && GetGameInstance()->GetGameViewportClient())
@@ -2055,9 +2063,6 @@ bool UACEPluginSubsystem::Tick(float)
                 ScheduleDecisionWake(FPlatformTime::Seconds()+.05);
             }
         }
-        // UCM normally polls active approaches to interrupt them for combat.
-        // A confirmed rare pickup must not submit a second Use while walking.
-        if(QuestRun&&AutoQuest->Run.Rares.Corpse&&CanPauseLootApproach(*P))continue;
         // A crafting prompt can hold the use-busy flag until it is
         // answered. Let only the pending quest craft process that prompt.
         const bool CraftPrompt=QuestRun&&C->GetSession()&&AutoQuest->Run.Sequence.Pending&&
@@ -2121,6 +2126,12 @@ bool UACEPluginSubsystem::Tick(float)
         }
         if(QuestRun&&AutoQuest->Run.Portals.PendingCorpse)PolicySnapshot->SetBoolField(TEXT("loot_approaching"),true);
         if (!Intent&&!P->VM->Step(PolicySnapshot, TickProfile, Intent, Error, P->bBundledUCM)) { Stop(P->Id, TEXT("Script error: ") + Error); continue; }
+        if(QuestRun&&Intent&&String(Intent,TEXT("action"))==TEXT("open_corpse")&&!AutoQuest->Run.Rares.Corpse)
+        {
+            auto& Run=AutoQuest->Run;
+            Run.LootCorpse=uint32(Number(Intent,TEXT("item")));
+            Run.LootUntil=FPlatformTime::Seconds()+20.; // UCM corpse_pending window
+        }
         if(QuestRun&&C->GetSession()&&(!AutoQuest->Run.NetworkCell||AutoQuest->Run.Portals.PendingCorpse))
         {
             auto& Run=AutoQuest->Run;

@@ -41,13 +41,19 @@ bool FACEFortTethStairsTest::RunTest(const FString&)
  auto* Host=World->SpawnActor<AActor>();auto* Terrain=NewObject<UACETerrainPresenterComponent>(Host);
  Terrain->Client=Client;Terrain->bHasKnownCell=true;
  TArray<AACEEnvCellActor*> Rooms;
- for(uint32 Block:{0x26810000u,0x25810000u,0xE4540000u,0xC6A90000u})
+ auto LoadBlock=[&](uint32 Block,bool WithTerrain)
  {
   const FVector Origin=FACEPosition::AceVectorToUnreal(FVector((Block>>24)*192,((Block>>16)&255)*192,0),100);
   FACEDatLandblockInfo Info;if(!Dat->LoadLandblockInfo(Block,Info))return false;
   for(const auto& Building:Info.Buildings)Dat->GetOrBuildSetupMesh(Building.ModelId,100);
   auto* Land=World->SpawnActor<AACELandblockActor>();Land->SetSkipNonBuildingScenery(true);
-  TestTrue(TEXT("Teth building shells load"),Land->LoadLandblockSceneryOnly(Block,100));Terrain->Spawned.Add(Block,Land);
+  if(WithTerrain)
+  {
+   Dat->GetOrBuildLandblockMesh(Block,100);
+   if(!TestTrue(TEXT("Exterior entrance terrain loads"),Land->LoadLandblock(Block,100)))return false;
+  }
+  else TestTrue(TEXT("Teth building shells load"),Land->LoadLandblockSceneryOnly(Block,100));
+  Terrain->Spawned.Add(Block,Land);
   for(int32 I=0;I<100;++I){++GFrameCounter;Land->Tick(.016f);FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);}
   TestTrue(TEXT("Fixture includes solid exterior shells"),Land->GetDoorwayClipMeshCount()>0);
   for(uint32 Index=0;Index<Info.NumCells;++Index)
@@ -63,7 +69,10 @@ bool FACEFortTethStairsTest::RunTest(const FString&)
    TestFalse(TEXT("Fort Teth stair geometry is loaded"),Room->HasPendingStaticObjects());
    Terrain->SpawnedEnvCells.Add(Id,Room);Rooms.Add(Room);
   }
- }
+  return true;
+ };
+ for(uint32 Block:{0x26810000u,0x25810000u,0xE4540000u,0xC6A90000u})
+  if(!LoadBlock(Block,false))return false;
  auto* Controller=World->SpawnActor<AACEPlayerController>();Controller->Client=Client;
  Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));World->AddController(Controller);
  auto* Pawn=World->SpawnActor<APawn>();auto* Capsule=NewObject<UCapsuleComponent>(Pawn);
@@ -348,6 +357,47 @@ bool FACEFortTethStairsTest::RunTest(const FString&)
  for(int32 I=0;I<100 && FreshRoom->HasPendingStaticObjects();++I)
  { ++GFrameCounter;FreshRoom->Tick(.016f);FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread); }
  TestFalse(TEXT("First-approach stair collision finishes loading"),FreshRoom->HasPendingStaticObjects());
+
+ // Folthid Estate exterior. The long stair and its lower flight are separate
+ // scenery objects in adjoining rooms. A small step can contact the rim of
+ // the first while a walkable tread is already under the center of the foot.
+ if(!LoadBlock(0xC1740000u,true))return false;
+ Host->AddInstanceComponent(Terrain);
+ Session->PlayerVitals.bValid=true;
+ Session->PlayerVitals.Health=Session->PlayerVitals.Stamina=500;
+ for(int Hz:{30,60,144})for(int Skill:{100,593})for(bool Ascend:{false,true})
+ {
+  const float Dt=1.f/Hz;
+  Client->SetRunSkill(Skill);
+  Session->PlayerVitals.RunSkillCurrent=Skill;
+  FACEPosition Pose;
+  Pose.CellId=Ascend?0xC1740105:0xC1740026;
+  Pose.Location=Ascend?FVector(101,129.026,13.66):FVector(119,129.026,20.005);
+  Pose.SetAceFacingFromUnrealDir2D(FVector(Ascend?-1.:1.,0,0));
+  Place(Pose);
+  Terrain->CommitOccupancyCellId(Pose.CellId);Terrain->ViewerCellId=Pose.CellId;
+  Terrain->UpdateBuildingVisibility();
+  if(!Ascend)Terrain->UpdateOutdoorEnvCollision();
+  Controller->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
+  Controller->PlayerInput->ProcessInputStack({},Dt,false);
+  bool Airborne=false;
+  for(int Frame=0;Frame<5*Hz;++Frame)
+  {
+   if(!ACECellTransit::IsIndoorCell(Controller->PredictedPose.CellId))Terrain->UpdateOutdoorEnvCollision();
+   Controller->PlayerTick(Dt);
+   Terrain->UpdateCameraVisibility();
+   Airborne|=Controller->bJumpAirborne;
+   const double X=Controller->PredictedPose.Location.X;
+   if(Ascend?X>119:X<94)break;
+  }
+  Controller->PlayerInput->FlushPressedKeys();Controller->PlayerInput->ProcessInputStack({},Dt,false);
+  const auto& End=Controller->PredictedPose;
+  const bool Arrived=Ascend
+   ? End.Location.X>118 && FMath::IsNearlyEqual(End.Location.Z,20.,.05) && !ACECellTransit::IsIndoorCell(End.CellId)
+   : End.Location.X<95 && FMath::IsNearlyEqual(End.Location.Z,13.655,.05) && uint32(End.CellId)==0xC1740105u;
+  TestTrue(*FString::Printf(TEXT("Folthid stairs remain grounded %s at %d Hz skill %d, ended in %08X at %s"),
+   Ascend?TEXT("up"):TEXT("down"),Hz,Skill,End.CellId,*End.Location.ToString()),Arrived && !Airborne);
+ }
  return !HasAnyErrors();
 }
 #endif

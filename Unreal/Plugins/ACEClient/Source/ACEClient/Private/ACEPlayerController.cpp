@@ -129,13 +129,7 @@ bool HasLedgeSupport(UWorld& World, UACEDatSubsystem* Dat, const FVector& Feet,
     // spanning both retail step-down attempts. CheckWalkable probes only one
     // half-step from the rejected rim contact.
     const float WalkableDown=ACEBodySweep::StepDownProbeDistance(Radius,SphereCount,StepDown);
-    TArray<FHitResult> Hits;
-    ACEBodySweep::TraceGround(World, Hits, Feet + FVector(0,0,1.f),
-        Feet - FVector(0,0,WalkableDown + .5f), Params);
-    for (const FHitResult& Hit : Hits)
-        if (Hit.bBlockingHit && !ACEBodySweep::IsCreatureBody(Hit)
-            && Hit.ImpactNormal.Z >= .6641741f && Hit.ImpactPoint.Z >= Feet.Z-WalkableDown)
-            return true;
+    if (ACEBodySweep::HasWalkableTreadBelow(World, Feet, WalkableDown, Params, .6641741f)) return true;
     FVector Normal;
     return bOutdoor && Dat && Dat->SampleOutdoorGroundZ(Feet.X,Feet.Y,Scale,SupportZ,&Normal)
         && Normal.Z >= .6641741f && SupportZ <= Feet.Z+1.f && SupportZ >= Feet.Z-WalkableDown;
@@ -1701,6 +1695,10 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
                 JumpChargeExtent=FMath::Clamp(float(FPlatformTime::Seconds()-PluginJumpStarted),0.f,1.f);
                 if(JumpChargeExtent>=PluginJumpCharge)
                 {
+                    // A queued jump has an explicit charge. Wait for it, then
+                    // release at that charge even on a long frame. Extra hold
+                    // time changes the arc and can overshoot a short landing.
+                    JumpChargeExtent=PluginJumpCharge;
                     const float Rad=FMath::DegreesToRadians(Angle);
                     bRunning=!bPluginWalkJump;ReleaseJump(bVR?PluginJumpForward*FMath::Cos(Rad)-PluginJumpStrafe*FMath::Sin(Rad):PluginJumpForward,bVR?PluginJumpForward*FMath::Sin(Rad)+PluginJumpStrafe*FMath::Cos(Rad):PluginJumpStrafe);
                     bPluginJumpQueued=false;PluginJumpStarted=0;
@@ -2735,6 +2733,16 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 					return bFound;
 				};
 
+				// At the end of a flight Chaos can return the underside triangle
+				// even when the lower sphere contacts the edge from above.
+				// Use the sphere normal to admit the step attempt in that case.
+				// TryStepUp still requires a walkable landing and full body clearance.
+				auto CanAttemptStep = [&](const FHitResult& Hit)
+				{
+					if (bJumpAirborne || ACEBodySweep::IsCreatureBody(Hit)) return false;
+					return Hit.ImpactNormal.Z >= -.15f || (!Hit.bStartPenetrating
+						&& !ACEBodySweep::IsUpperBodyContact(Hit) && Hit.Normal.Z > LandingZ);
+				};
 				auto TryStepUp = [&](const FVector& From, const FVector& DesiredEnd, FVector& OutLanded) -> bool
 				{
 					// Retail Transition.StepUp only while OnWalkable — never mid-jump.
@@ -3256,7 +3264,7 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 							}
 						}
 						FVector Stepped;
-						if (!bJumpAirborne && !ACEBodySweep::IsCreatureBody(Hit) && Hit.ImpactNormal.Z>=-.15f && !Hit.bStartPenetrating && TryStepUp(Start, End, Stepped))
+						if (!Hit.bStartPenetrating && CanAttemptStep(Hit) && TryStepUp(Start, End, Stepped))
 						{
 							Resolved = Stepped;
 							StepHoldMinFeetZ = Stepped.Z - CapsuleHalfHeight;
@@ -3264,7 +3272,7 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 						}
 						else if (Hit.bStartPenetrating)
 						{
-							if (!bJumpAirborne && !ACEBodySweep::IsCreatureBody(Hit) && Hit.ImpactNormal.Z>=-.15f && TryStepUp(Start, End, Stepped))
+							if (CanAttemptStep(Hit) && TryStepUp(Start, End, Stepped))
 							{
 								Resolved = Stepped;
 								StepHoldMinFeetZ = Stepped.Z - CapsuleHalfHeight;
@@ -3300,7 +3308,7 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
 							const bool bSlideContact=SweepCapsule(SlideHit, SlideOrigin, SlideEnd);
 							if (bSlideContact && IsWallHit(SlideHit))
 							{
-								if (!bJumpAirborne && !ACEBodySweep::IsCreatureBody(SlideHit) && SlideHit.ImpactNormal.Z>=-.15f && !SlideHit.bStartPenetrating
+								if (!SlideHit.bStartPenetrating && CanAttemptStep(SlideHit)
 									&& TryStepUp(SlideOrigin, SlideEnd, Stepped))
 								{
 									Resolved = Stepped;
@@ -3708,7 +3716,7 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
                         const FVector SupportCenter(Center.X,Center.Y,GroundZ+CapsuleHalfHeight);
                         const auto Snap = ACEBodySweep::MoveAirborne(*World, Center,
                             SupportCenter,
-                            GetPlayerCollisionBody(),Params,true,FloorZ,true);
+                            GetPlayerCollisionBody(),Params,true,FloorZ,SnapStepDownCm);
                         Desired.X=Snap.Position.X; Desired.Y=Snap.Position.Y;
                         GroundZ=Snap.Position.Z-CapsuleHalfHeight;
                         // An unobstructed sweep reaching the already validated
@@ -3755,7 +3763,7 @@ void AACEPlayerController::PlayerTick(float DeltaTime)
                             const FVector ResolvedCenter(Desired.X,Desired.Y,GroundZ+CapsuleHalfHeight);
                             const FVector ResolvedTarget(Desired.X,Desired.Y,ResolvedSupportZ+CapsuleHalfHeight);
                             const auto Contact=ACEBodySweep::MoveAirborne(*World,ResolvedCenter,ResolvedTarget,
-                                GetPlayerCollisionBody(),Params,true,FloorZ,true);
+                                GetPlayerCollisionBody(),Params,true,FloorZ,SnapStepDownCm);
                             Desired.X=Contact.Position.X; Desired.Y=Contact.Position.Y;
                             GroundZ=Contact.Position.Z-CapsuleHalfHeight;
                             bHaveGround=Contact.bLanded || Contact.Position.Equals(ResolvedTarget,.01f);

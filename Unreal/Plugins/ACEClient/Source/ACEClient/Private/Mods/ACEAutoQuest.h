@@ -91,6 +91,7 @@ namespace ACEAutoQuest
         FString Guide={},Label={}; // Wiki title and distinct picker label. Name remains the route identifier.
         FString Access;
         FContactStep Briefing{};
+        FString PriorReply;
         TArray<FGateStep> Controls;
         const FString& DisplayName() const { return Label.IsEmpty()?Name:Label; }
         bool Research() const { return NPC==37610; }
@@ -122,6 +123,11 @@ namespace ACEAutoQuest
         FString Name,Description;
         TArray<FChoice> Steps;
     };
+    struct FSeriesProgress
+    {
+        int32 Next=INDEX_NONE,Completed=0;
+        bool Partial() const {return Completed>0&&Next!=INDEX_NONE;}
+    };
     inline int32 SeriesSelection(int32 I){return -2-I;}
     TConstArrayView<FQuestSeries> QuestSeries();
     const FQuestSeries* SeriesFor(int32 Selection);
@@ -150,6 +156,8 @@ namespace ACEAutoQuest
         uint32 Creature;
         TArray<FStop> Circuit={};
         uint32 Chest=0,Key=0;
+        // Outdoor encounter triggered by an immediately preceding conversation.
+        uint32 SpawnNPC=0;
         static bool SameRegion(uint32 A,uint32 B)
         {
             if((A>>16)!=(B>>16))return false;
@@ -201,6 +209,8 @@ namespace ACEAutoQuest
         bool Confirmed=false;
         bool CombineBusy=false;
         int32 BusyRetries=0;
+        double SpawnSince=0;
+        bool RetriedSpawn=false;
         int32 Retries=0,Gate=0;
         int32 RepliesDue=0;
         bool NeedsSpirits=false;
@@ -214,6 +224,9 @@ namespace ACEAutoQuest
         const FTask* Current() const {return Steps.IsValidIndex(Cursor)?&Steps[Cursor]:nullptr;}
         void Plan(int32 Index,int32 Offer,const TMap<uint32,int32>& Owned,uint32 Cell,int32 Submitted=0);
         void Advance();
+        bool RetrySpawnVisit();
+    private:
+        void ResetStep();
     };
     FString ComponentName(uint32 Id);
     FString ComponentFlag(uint32 Id);
@@ -325,11 +338,22 @@ namespace ACEAutoQuest
         uint32 Fetishes=0;
         FHuntDefense Defense;
         FRareLoot Rares;
+        // Retain the interrupted approach while UCM clears the way. An
+        // open container or a new quest step ends this preference.
+        uint32 LootCorpse=0;
+        double LootUntil=0;
+        FString LootCreatureName;
+        bool DefendLoot(const FQuest& Quest,FJsonObject& Snapshot,FJsonObject& Profile,
+            uint32 Attacker,double AttackAge,double Now);
         FOutdoorPortals Portals;
         int32 Index=INDEX_NONE, Kills=0, Patrol=0, Attempts=0, Revision=0;
         int32 Offer=0, ItemGuid=0, ResultBefore=0, BonusBefore=0, StackBefore=0;
         int32 Followup=INDEX_NONE, FinalChoice=INDEX_NONE;
         double WaitingAtSpawn=0;
+        enum class ESpawnAction { Wait, Move, Revisit, Expired };
+        ESpawnAction CheckSpawn(double Now,bool Occupied);
+        TSharedPtr<FJsonObject> FocusSpawnLoot(FJsonObject& Snapshot) const;
+        FCollectionSite::FStop SpawnStop() const;
         bool Patrolling=false,Transferring=false,SurveyProgress=false;
         int32 SearchArea=0;
         uint32 SearchTarget=0;
@@ -356,6 +380,7 @@ namespace ACEAutoQuest
         TMap<uint32,double> DeferredSightings;
         EPhase Phase=EPhase::Meet;
         bool Reward=false, Failed=false, WaitingForPortal=false, AcceptedFigurine=false;
+        bool PriorHubReward=false;
         uint32 PortalWCID=0;
         int32 NetworkCell=0;
         double Started=0, Sent=0, LastProgress=0, Best=MAX_dbl;
@@ -419,6 +444,7 @@ struct FACEAutoQuestState
     TMap<FString,ACEAutoQuest::FStamp> Stamps;
     double Requested=0, Received=0;
     bool Unsupported=false, Running=false, AllowGems=true, AllowRescue=false;
+    bool RewardsDirty=false;
     FString Status;
     ACEAutoQuest::FRun Run;
     // The two stable portal ties can outlive a login. Never persist the
@@ -442,7 +468,11 @@ struct FACEAutoQuestState
     void Finish(const FString& Reason);
     bool Checking(double Now) const;
     void RecordReward(int64 UnixNow);
-    int32 NextStep(const ACEAutoQuest::FQuestSeries& Series) const;
+    void FlushRewards(const FString& Root);
+    void SuggestSeries();
+    ACEAutoQuest::FSeriesProgress SeriesProgress(const ACEAutoQuest::FQuestSeries& Series) const;
+    int32 NextStep(const ACEAutoQuest::FQuestSeries& Series) const {return SeriesProgress(Series).Next;}
+    FString ActionLabel() const;
     FString Progress(const ACEAutoQuest::FQuestSeries& Series) const;
     FString Blocked(int32 Index,int32 Level,int64 UnixNow) const;
     void Observe(const FString& Text,const FString& Sender,int32 Type,double Now);

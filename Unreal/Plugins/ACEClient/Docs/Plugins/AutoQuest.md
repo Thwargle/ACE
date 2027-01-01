@@ -1,6 +1,6 @@
 # Auto Quest
 
-For ordered runs and multi-area searches, update to **client v192 or later** first. On the login screen, open **Plugin Manager** and install or update **Auto Quest 0.2.3** and the official **UCM 0.7.7** or later. Enable both under **Installed**. Click the parchment and quill icon with the teal checkmark on the plugin bar to open Auto Quest. Enabling Auto Quest does not start UCM.
+For Facility Hub resume and blocked corpse recovery, update to **client v193 or later** first. On the login screen, open **Plugin Manager** and install or update **Auto Quest 0.2.4** and the official **UCM 0.7.8** or later. Enable both under **Installed**. Click the parchment and quill icon with the teal checkmark on the plugin bar to open Auto Quest. Enabling Auto Quest does not start UCM.
 
 **Version support.** Client v191 runs individual quests and reads the primary search route from Plugin Manager. Auto Quest 0.2.2 includes the expanded Aun Ralirea search. Client v192 also reads ordered runs and additional search areas from the package. Installing a plugin alone on v191 cannot enable those two features.
 
@@ -159,9 +159,11 @@ For dungeon trips, enable portal gems and carry a Facility Hub Portal Gem for th
 
 See the [Facility Hub test checklist](FacilityHubTesting.md) for the proof tested at each Warden, which routes needed restarts and how to reproduce the checks.
 
-On a client with ordered runs, select **All Facility Hub Quests in Order** and press **Complete** once. Auto Quest works through 22 assignments in ascending level order. It skips confirmed Warden rewards, uses an accepted proof already in your pack when possible and otherwise follows the package's preferred proof route. Visiting a Warden or unlocking an entrance does not count as a reward.
+For a new run, select **All Facility Hub Quests in Order** and press **Complete** once. Auto Quest works through 22 assignments in ascending level order. It uses an accepted proof already in your pack when possible and otherwise follows the package's preferred proof route.
 
-Auto Quest checks your level and other requirements before each assignment. It stops on a blocked step or when you press **Stop**. Refresh timers and start the same run to resume at the first missing reward.
+**Resuming a run.** Open Auto Quest on the same character and server. If you have some of the 22 Warden rewards, the panel shows the count and the first unfinished assignment. It selects the partial run for you unless you already chose another quest. Press **Resume** to continue. Rewards earned individually or out of order also count. Auto Quest plans from your current position and inventory and checks requirements before each assignment. It stops on a blocked step or when you press **Stop**.
+
+Auto Quest remembers confirmed rewards on this computer. **Refresh timers** also checks server history when available. If neither source has a record, start the series with **Complete**. Auto Quest can learn about past rewards as it visits each Warden. A Warden must confirm prior completion before Auto Quest skips that assignment. Unlocking an entrance or carrying a proof alone never grants credit.
 
 For an individual assignment, select the Warden by quest name. Where several proofs are accepted, choose one before starting. The number in parentheses identifies the ACE item class, including differences between identically named pieces of Elysa's jewelry. The Warden inspects the proof and leaves it in your pack. Each Warden gives the reward once.
 

@@ -113,9 +113,12 @@ struct FRevision
                 Id(R,TEXT("EntryCell")),{Number(R,TEXT("ArrivalX")),Number(R,TEXT("ArrivalY")),Number(R,TEXT("ArrivalZ"))},
                 Id(R,TEXT("Cell")),Point(R),Id(R,TEXT("Creature")),{},Id(R,TEXT("Chest")),Id(R,TEXT("Key"))};
             if(!S.Item||!*S.Entrance||S.Outside.GetAbsMax()>102.)return false;
+            S.SpawnNPC=Id(R,TEXT("SpawnNPC"));
+            if(S.SpawnNPC&&(S.Portal||!S.Creature||!S.Cell))return false;
             for(const auto& Value:Rows(R,TEXT("Circuit")))
             {
                 auto Stop=Value->AsObject();
+                if(S.SpawnNPC&&(!Id(Stop,TEXT("Cell"))||(Id(Stop,TEXT("Cell"))>>16)!=(S.Cell>>16)))return false;
                 S.Circuit.Add({Id(Stop,TEXT("Cell")),FVector(XY(Stop),Number(Stop,TEXT("Z")))});
             }
             const auto Name=FString::FromInt(S.Item);
@@ -194,6 +197,7 @@ struct FRevision
                 if(!J->TryGetObjectField(TEXT("Briefing"),Briefing))return false;
                 Q.Access=String(J,TEXT("Access"));
                 Q.Briefing=Contact(*Briefing);
+                Q.PriorReply=String(*Briefing,TEXT("AlreadyRewarded"));
                 if(!Q.Access.StartsWith(TEXT("fachub"))||Q.Briefing.NPC!=Q.NPC||Q.Briefing.Cell!=Q.HubCell||!*Q.Briefing.Reply)return false;
             }
             for(const auto& V:Rows(J,TEXT("Accepted")))Q.Accepted.Add(V->AsString());

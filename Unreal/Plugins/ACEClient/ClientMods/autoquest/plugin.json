@@ -3,7 +3,7 @@
   "id": "autoquest",
   "name": "Auto Quest",
   "short_name": "AQ",
-  "version": "0.2.3",
-  "description": "Expanded outdoor hunting routes and shared search areas. Includes all 22 Facility Hub assignments. Enable official UCM 0.7.7 or later. Runs can consume items and portal gems.",
+  "version": "0.2.4",
+  "description": "Resume unfinished Facility Hub runs and check prior Warden rewards with client v193 and UCM 0.7.8 or later. Includes all 22 assignments and outdoor hunts. Runs can consume items and portal gems.",
   "permissions": []
 }

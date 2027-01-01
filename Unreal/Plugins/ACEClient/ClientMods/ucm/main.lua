@@ -1805,12 +1805,14 @@ local function tick(s,p)
  -- The host exposes only UCM's cancellable corpse approach here, never an
  -- inventory transfer or a cast. Reuse normal target filtering (LOS, rules,
  -- range and blacklists) before interrupting it for combat.
- if s.loot_approaching and not s.jumping and target and option('combat','off')~='off'
+ if (s.loot_approaching or s.quest_loot_blocked) and not s.jumping and target and option('combat','off')~='off'
   and not option('loot_priority',false) and activity_ready('combat') then
   if corpse_pending then
    local key='corpse'..corpse_pending.id;item_attempts[key]=math.max(0,(item_attempts[key] or 1)-1);corpse_pending=nil
   end
-  return result('pause_loot_approach','Pausing corpse approach for combat')
+  -- A stalled walk may already have been cancelled by the controller.
+  -- Only send a cancellation while the host still owns an approach.
+  if s.loot_approaching then return result('pause_loot_approach','Pausing corpse approach for combat') end
  end
  if s.crafting and s.crafting.pending and (s.busy or (s.confirmations or {})[1]) then
   local craft=craft_work(s,p,'critical');if craft then return craft end
@@ -2767,8 +2769,11 @@ local function tick(s,p)
  for id in pairs(scroll_reads) do if not present_scrolls[id] then scroll_reads[id]=nil end end
  if corpse_pending then
   local receipt=action_receipt(s,'use',corpse_pending.serial,corpse_pending.started,corpse_pending.id)
+  -- A local collision timeout produces no server UseDone. Only shorten
+  -- the wait once the host is ready again and has released the approach.
+  local stalled=s.quest_loot_resume==corpse_pending.id and s.loot_approaching==false and not receipt and s.time-corpse_pending.started>=2.5
   if s.container==corpse_pending.id then item_attempts['corpse'..corpse_pending.id]=0;corpse_pending=nil
-  elseif s.time<corpse_pending.deadline and not (receipt and (receipt.error or 0)~=0) then return loot_progress('Approaching / waiting for corpse to open')
+  elseif not stalled and s.time<corpse_pending.deadline and not (receipt and (receipt.error or 0)~=0) then return loot_progress('Approaching / waiting for corpse to open')
   elseif receipt and receipt.error==0x1d then
    local key='corpse'..corpse_pending.id
    item_attempts[key]=math.max(0,(item_attempts[key] or 1)-1)
@@ -2776,7 +2781,7 @@ local function tick(s,p)
    corpse_pending=nil
   else
    local key='corpse'..corpse_pending.id;local blacklisted=(item_attempts[key] or 0)>=option('corpse_attempts',30)
-   corpses[corpse_pending.id]=s.time+(blacklisted and option('corpse_blacklist_seconds',200) or 10)
+   corpses[corpse_pending.id]=s.time+(blacklisted and option('corpse_blacklist_seconds',200) or stalled and 3 or 10)
    if blacklisted then item_attempts[key]=0 end
    corpse_pending=nil
   end
@@ -3053,7 +3058,7 @@ local function tick(s,p)
  if not loot_full and option('looting',false) and (#(p.loot_rules or {})>0 or option('read_unknown_scrolls',false) or need_mana_source) then
   -- vTank fo.a ranks eligible rare corpses first, then distance. An ID
   -- request in flight must not block another corpse that is ready to open.
-  local best,unknown
+  local best,unknown,best_rank
   local rare_only=option('loot_only_rare',false)
   local range=option('loot_range',15)
   local name=corpse_owner_name((s.char_strings or {})['1'])
@@ -3076,8 +3081,13 @@ local function tick(s,p)
     if (c.ownership_available or rare_only) and not c.identified then
      local key='id'..c.id
      if s.time>=(until_time[key] or 0) and (item_attempts[key] or 0)<3 and (not unknown or c.distance<unknown.distance) then unknown=c end
-    elseif permitted(c) and (not best or (c.rare and not best.rare)
-       or ((not c.rare)==(not best.rare) and c.distance<best.distance)) then best=c end
+    elseif permitted(c) then
+     -- Resume the interrupted quest corpse ahead of fresh blocker kills.
+     -- Rare priority, ownership, visibility and distance rules still apply.
+     local objective=p.quest_loot_creature and (c.name=='Corpse of '..p.quest_loot_creature or c.name==p.quest_loot_creature)
+     local rank=(c.rare and 4 or 0)+(objective and 2 or 0)+(s.quest_loot_resume==c.id and 1 or 0)
+     if not best or rank>best_rank or (rank==best_rank and c.distance<best.distance) then best,best_rank=c,rank end
+    end
    end
   end
   if best then

@@ -324,6 +324,7 @@ public:
 	UE_API virtual bool GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const override;
 	UE_API virtual bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData) override;
 	UE_API virtual bool ContainsPhysicsTriMeshData(bool InUseAllTriData) const override;
+	UE_API virtual void GetMeshId(FString& OutMeshId) override;
 	virtual bool WantsNegXTriMesh() override{ return false; }
 	//~ End Interface_CollisionDataProvider Interface
 

@@ -560,6 +560,20 @@ namespace ACEBodySweep
         return SphereCount<2 ? Radius*.5f : Distance*.5f;
     }
 
+    // CTransition::check_walkable tests for a supporting polygon below
+    // the contact. As in the ledge check, use only one step-down probe.
+    inline bool HasWalkableTreadBelow(UWorld& World, const FVector& Feet, float Depth,
+        const FCollisionQueryParams& Params, float WalkableZ)
+    {
+        TArray<FHitResult> Hits;
+        TraceGround(World,Hits,Feet+FVector(0,0,1.f),Feet-FVector(0,0,Depth+.5f),Params);
+        for(const FHitResult& Hit:Hits)
+            if(Hit.bBlockingHit && !Hit.bStartPenetrating && !IsCreatureBody(Hit)
+                && Hit.ImpactNormal.Z>=WalkableZ && Hit.ImpactPoint.Z>=Feet.Z-Depth)
+                return true;
+        return false;
+    }
+
     // CTransition::step_down tests the lower sphere, not just the center ray.
     // Preserve its contact while crossing the edge of a narrow seat/tread;
     // otherwise the ray sees the floor below and pushes the body into the seat.
@@ -837,8 +851,9 @@ namespace ACEBodySweep
     // sphere. Center rays and 2D wall slides cannot validate this path.
     inline FAirborneMove MoveAirborne(UWorld& World, const FVector& From, const FVector& To,
         const FACECollisionBody& Capsule, const FCollisionQueryParams& Params, bool bFalling, float LandingZ=.0871557f,
-        bool bGroundedStepDown=false)
+        float StepDownCm=0.f)
     {
+        const bool bGroundedStepDown=StepDownCm>0.f;
         FAirborneMove Result{From};
         FVector Remaining=To-From;
         FCollisionQueryParams AirParams=Params;
@@ -959,13 +974,22 @@ namespace ACEBodySweep
                 }
                 break;
             }
-            // Contact skin must not turn a vertical grounded snap into lateral
-            // travel. Airborne wall/roof slides retain their contact normal.
-            const FVector Skin=bGroundedStepDown && !IsUpperBodyContact(Hit) && Normal.Z>=.6641741f
-                ? FVector(0,0,.1f/Normal.Z) : Normal*.1f;
+            // A convex tread can touch the side of the lower sphere before it
+            // reaches the next ramp. Sliding against that rounded edge would
+            // change XY, lose the verified floor and roll the entire step back.
+            // Keep the full-body contact only with independent walkable support.
+            const bool bDescendingFoot=bFalling && Remaining.Z<0.f && !IsUpperBodyContact(Hit);
+            bool bLand=bDescendingFoot && Normal.Z>=LandingZ;
+            if (bGroundedStepDown && bDescendingFoot && !bLand && Normal.Z>.0871557f)
+            {
+                const FVector Feet=Hit.Location+Capsule.Centers[0]-FVector(0,0,Capsule.Radii[0]);
+                const float Depth=StepDownProbeDistance(Capsule.Radii[0],Capsule.Count,StepDownCm);
+                bLand=HasWalkableTreadBelow(World,Feet,Depth,AirParams,LandingZ);
+            }
+            // Keep ground correction vertical. Airborne slides retain their normal.
+            const FVector Skin=bGroundedStepDown && bLand ? FVector(0,0,.1f/Normal.Z) : Normal*.1f;
             Result.Position=Hit.Location+Skin;
-            if (bFalling && !IsUpperBodyContact(Hit) && Normal.Z>=LandingZ && Remaining.Z<0.f)
-            { Result.bLanded=true; break; }
+            if (bLand) { Result.bLanded=true; break; }
             Remaining*=1.f-Hit.Time;
             const float Into=FVector::DotProduct(Remaining,Normal);
             if (Into<0.f) Remaining-=Normal*Into;

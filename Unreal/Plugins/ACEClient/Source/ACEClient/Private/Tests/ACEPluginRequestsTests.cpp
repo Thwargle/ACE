@@ -936,7 +936,54 @@ static FORCENOINLINE bool CheckAutoQuestSession(FAutomationTestBase& Test,UACEPl
         Test.TestTrue(TEXT("Resume at first missing reward"),A->Running&&A->Run.Index==Group->Steps.Last().Index);
         H->Stop(TEXT("autoquest"),TEXT("Test stop"));
         Test.TestFalse(TEXT("Manual stop cancels the series"),A->Running||UCM->Running);
+        // A different client completed the first 19. Reload the character's
+        // cached server replies with quest history unavailable on this login.
+        TGuardValue<double> PreviousRequest(A->Requested,FPlatformTime::Seconds()-3.);
+        TGuardValue<double> PreviousReply(A->Received,0.);
+        TGuardValue<bool> PreviousSupport(A->Unsupported,false);
+        A->Stamps.Reset();
+        for(int32 I=0;I<19;++I)
+            A->Observe(All[Group->Steps[I].Index].Flag+TEXT(" - 1 solves (1798781664)\"PERMANENT\" 1 0"),
+                {},ACEChatMessageType::Broadcast,A->Requested+1.);
+        A->FlushRewards(H->UserDirectory());
+        A->Stamps.Reset();A->Requested=0;A->Selected=INDEX_NONE;
+        H->RefreshAutoQuestTimers();
+        A->Unsupported=true;
+        Test.TestTrue(TEXT("Reopening suggests the partial run without starting it"),!UCM->Running&&!A->Running&&
+            A->Selected==MenuIndex&&A->ActionLabel()==TEXT("Resume")&&A->NextStep(*Group)==19);
+        ArriveAt(All[Group->Steps[19].Index]);
+        View->SlatePrepass(1.f);
+        StaticCastSharedPtr<SButton>(Complete)->SimulateClick();
+        Test.TestTrue(TEXT("Resume with proof already in inventory"),A->Running&&A->ActionLabel()==TEXT("Stop")&&
+            A->Run.Index==Group->Steps[19].Index&&A->Run.ItemGuid==300019);
+        TickQuest();
+        C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid,All[Group->Steps[19].Index].Refused);
+        TickQuest();
+        Test.TestTrue(TEXT("Prior credit at inspection skips to the next Warden"),A->Running&&A->NextStep(*Group)==20&&
+            A->Run.Index==Group->Steps[20].Index);
+        H->Stop(TEXT("ucm"),TEXT("Test"));
         for(int32 I=0;I<Wardens;++I)Objects.Remove(300000+I);
+        // No local history or proofs. Each Warden can verify prior credit
+        // before the runner leaves for the dungeon, including follow-ups.
+        A->Stamps.Reset();ArriveAt(First);
+        H->BeginAutoQuest(MenuIndex);
+        for(int32 I=0;I<Wardens;++I)
+        {
+            const auto& Entry=All[Group->Steps[I].Index];
+            ArriveAt(Entry);
+            TickQuest();
+            const auto& Reply=Entry.PriorReply.IsEmpty()?Entry.Refused:Entry.PriorReply;
+            C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid+1,Reply);
+            C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid,TEXT("You do not meet the requirements."));
+            Test.TestFalse(TEXT("Unrelated replies cannot skip a quest"),A->Stamps.Contains(Entry.Flag));
+            C->GetSession()->OnNPCSpeech.Broadcast(NPC.Guid,Reply);
+            TickQuest();
+            if(!Test.TestTrue(*(Entry.Name+TEXT(" previous reward at briefing: ")+A->Status),
+                A->Stamps.FindRef(Entry.Flag).Count==1&&A->SeriesProgress(*Group).Completed==I+1))break;
+        }
+        Test.TestTrue(TEXT("Prior credit finishes the series without redoing the dungeons"),!A->Running&&!UCM->Running&&
+            A->NextStep(*Group)==INDEX_NONE);
+        H->Stop(TEXT("ucm"),TEXT("Test"));
         Objects.Remove(NPC.Guid);
     };
     ReplayHub();

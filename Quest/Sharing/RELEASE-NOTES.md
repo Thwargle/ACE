@@ -1,27 +1,25 @@
-# AC:Unreal / AC:VR v192
+# AC:Unreal / AC:VR v193
 
-Windows, PC VR, Linux, Android and Quest share version **2026.12.31.192**.
+Windows, PC VR, Linux, Android and Quest share version **2027.01.01.193**.
 
-**Update the client first.** At login, open **Plugin Manager** and update to **Auto Quest 0.2.3** and **UCM 0.7.7** or later. Enable both under **Installed**. Open the parchment and quill icon in game.
+Update the client first. At login, open **Plugin Manager** and update **Auto Quest to 0.2.4** and **UCM to 0.7.8**. Enable both under **Installed**.
 
-## All Facility Hub Quests in Order
+## Resume a Facility Hub run
 
-Select **All Facility Hub Quests in Order** and press **Complete** once. Auto Quest runs the 22 Warden assignments in ascending level order, skips confirmed rewards and checks each assignment’s requirements before starting it. It can show the Warden an accepted proof you already have or follow the preferred route to collect one. Individual assignments and all 39 proof choices remain available.
+Open Auto Quest with the parchment and quill icon. When you have some of the 22 Warden rewards, the panel shows the count and the first unfinished assignment. It selects **All Facility Hub Quests in Order** unless you have already made a different selection. Press **Resume** to continue from your current location and inventory. Opening the panel leaves automation stopped.
 
-The next assignment starts after the Warden confirms the reward. An access flag alone does not count. Press **Stop** in Auto Quest or UCM to cancel. To resume, refresh timers and start the ordered run again. It picks up at the first missing reward. Check your level, pack space and supplies before starting. Runs can consume items and portal gems.
+- Rewards earned individually or out of order count. Auto Quest checks the requirements of each remaining assignment and uses accepted proof you already have when possible.
+- Progress is saved separately for each character and server. **Refresh timers** checks server history when available. If there is no record on this computer and the server does not share quest history, start the series with **Complete**. Auto Quest can pick up earlier credit as each Warden confirms it.
+- Portal access and proof items alone do not establish completion. You can still choose any individual assignment and its accepted proofs.
 
-## Outdoor searches
+## Dungeon movement and collision
 
-- Since v191, the Aun Ralirea search grew from 6 to 172 stops across the plateau in Auto Quest 0.2.2. Version 0.2.3 expands 268 more catalog routes, including Arctic Mattekar and Desert Cactus.
-- Auto Quest can join a nearby circuit, track which stops it has tried and search other areas before repeating. It favors walking in the current region before planning travel elsewhere. It can try another area when a route is blocked.
-- Intermediate searches cover the Decrepit Tower crest, Lyceum supplies, enemies and portal, and the hive portals used to upgrade Palenqual weapons.
+- Improved footing at ramp edges and stair transitions, including the Folthid Estate cellar and Lilitha’s Bow routes. Updated collision caching so different dungeon surfaces get their own collision geometry.
+- Improved how routes distinguish continuous slopes from drops and broken stairs. Auto Quest checks its takeoff position, charge and landing more carefully on short or consecutive jumps.
 
-## Plugin updates
+## Dryreach Rescue and looting
 
-v192 adds support for ordered runs and multiple search areas. The plugin supplies the menu entry, order, preferred proofs and search circuits. Future changes to those settings can arrive through Plugin Manager independently of a client release.
+- After Dansha-Ki’s warning, Auto Quest checks upstairs and outside for the Tumerok guard. It can follow the guard to another floor or find the corpse if the guard is already dead. If the search fails, it retries the conversation once and reports when it cannot confirm the drop.
+- With combat enabled, UCM can pause a blocked corpse approach to deal with nearby threats and retry sooner after a stalled walk. Open containers and pending item transfers are left alone.
 
-## Verification
-
-Auto Quest remains a preview. We checked 493 catalog entries and 696 choices against local data and tested the ordered run with simulated rewards. The outdoor audit checks distances to possible spawn locations. Live spawns, traversable paths and server credit can vary. We have not verified an uninterrupted 22-quest run on Coldeve.
-
-[Auto Quest guide](https://github.com/Thwargle/ACE/blob/master/Unreal/Plugins/ACEClient/Docs/Plugins/AutoQuest.md) · [Results by quest](https://github.com/Thwargle/ACE/blob/master/Unreal/Plugins/ACEClient/Docs/Plugins/FacilityHubTesting.md)
+Auto Quest remains a preview. The ordered run and prior rewards were tested with simulated server replies. An uninterrupted live run through all 22 assignments is still unverified. Bring supplies and pack space. Runs can consume items and portal gems.

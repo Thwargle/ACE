@@ -15,6 +15,10 @@ bounds and cook collision once after all material sections are in place.
 `CreateCollisionSection` retains authored physics triangles and hit UVs on
 the CPU. The scene proxy skips GPU buffer allocation for these sections.
 
+`GetMeshId` identifies the collision triangles for UE 5.9's physics derived data
+cache. It includes enabled sections, positions, indices, material assignments
+and optional hit UVs. Visual-only sections leave the physics key unchanged.
+
 Non-colliding particle batches can update a packed prefix of their fixed-capacity
 vertex buffers and submit only its live indices. UV buffers stay unchanged; the
 position, tangent and color uploads scale with the live vertex count. Empty

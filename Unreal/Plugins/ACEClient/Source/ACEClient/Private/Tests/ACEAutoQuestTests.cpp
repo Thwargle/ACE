@@ -15,6 +15,50 @@
 #include "Misc/FileHelper.h"
 #include "Serialization/JsonSerializer.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestResumeTest,"ACE.Plugins.AutoQuest.SeriesResume",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestResumeTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    const int32 Menu=SeriesSelection(QuestSeries().IndexOfByPredicate([](const auto& Group)
+        {return Group.Name==TEXT("All Facility Hub Quests in Order");}));
+    const auto* Group=SeriesFor(Menu);
+    if(!TestTrue(TEXT("Complete Facility Hub catalog"),Group&&Group->Steps.Num()==22))return false;
+    const auto Quest=[&](int32 I)->const FQuest& {return Catalog()[Group->Steps[I].Index];};
+    FACEAutoQuestState State;
+    State.Requested=10.;
+    const auto Row=[&](const FString& Flag,int32 Count,const FString& Sender=FString())
+    {
+        State.Observe(FString::Printf(TEXT("%s - %d solves (1798781664)\"PERMANENT\" 1 0"),*Flag,Count),
+            Sender,ACEChatMessageType::Broadcast,11.);
+    };
+    Row(Quest(0).Access,1);
+    Row(Quest(0).Flag,1,TEXT("Another player"));
+    Row(Quest(1).Flag,0);
+    State.SuggestSeries();
+    TestTrue(TEXT("Access, chat and zero solves do not start a series"),State.Selected==INDEX_NONE&&
+        State.SeriesProgress(*Group).Completed==0&&State.ActionLabel()==TEXT("Complete"));
+    // Individual runs and other clients can have earned rewards in any order.
+    for(int32 I=18;I>=0;--I)if(I!=2)Row(Quest(I).Flag,1);
+    Row(Quest(1).Flag,1);
+    State.Selected=Group->Steps.Last().Index;
+    State.SuggestSeries();
+    TestEqual(TEXT("Keep an explicit choice"),State.Selected,Group->Steps.Last().Index);
+    State.Selected=INDEX_NONE;
+    State.SuggestSeries();
+    TestTrue(TEXT("Select without starting"),State.Selected==Menu&&!State.Running&&State.ActionLabel()==TEXT("Resume"));
+    TestTrue(TEXT("Count out-of-order rewards once and resume at the gap"),State.NextStep(*Group)==2&&
+        State.Progress(*Group).Contains(TEXT("18/22 complete"))&&State.Progress(*Group).Contains(Quest(2).DisplayName()));
+    Row(Quest(2).Flag,1);
+    TestTrue(TEXT("Resume the reported 19 of 22 at Dryreach"),State.RewardsDirty&&State.NextStep(*Group)==19&&
+        State.Progress(*Group).Contains(TEXT("19/22 complete"))&&State.Progress(*Group).Contains(TEXT("Dryreach")));
+    for(int32 I=19;I<22;++I)Row(Quest(I).Flag,1);
+    State.Selected=INDEX_NONE;
+    State.SuggestSeries();
+    TestTrue(TEXT("A finished series is not suggested"),State.Selected==INDEX_NONE&&State.NextStep(*Group)==INDEX_NONE);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestSequenceTest,"ACE.Plugins.AutoQuest.Sequences",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FACEAutoQuestSequenceTest::RunTest(const FString&)
@@ -1042,6 +1086,73 @@ bool FACEQuestRescueTest::RunTest(const FString&)
         TestTrue(TEXT("Descend to talking distance on the outside of the bars"),Found&&!Path.IsEmpty()&&
             FMath::Abs(Path.Last().Z-12.)<.8&&FVector2D::Distance(FVector2D(Path.Last()),To)<2.&&Path.Last().X<=109.1);
     }
+    const auto* Site=ACEAutoQuest::CollectionSite(6880);
+    if(!TestTrue(TEXT("Guard route includes an outdoor check"),Site&&Site->SpawnNPC==6848&&
+        Site->Creature==6882&&Site->Circuit.Num()==1&&Site->Stop(1).Cell==0xdb740023))return false;
+    auto From=ACEAutoQuest::FCollectionSite::FStop{0xdb740109,{108.494,41.700,12.006}};
+    for(int32 I:{0,1,0})
+    {
+        const auto Stop=Site->Stop(I);
+        const FVector2D Aim(Stop.Point);
+        Path.Reset();
+        const bool Found=ACEDungeonPath::Approach(Dat,From.Cell,From.Point,Aim,Stop.Point.Z,Path,false,nullptr,Aim,Stop.Cell);
+        TestTrue(*FString::Printf(TEXT("Guard check %08x to %08x reaches the correct floor"),From.Cell,Stop.Cell),
+            Found&&!Path.IsEmpty()&&FVector::Distance(Path.Last(),Stop.Point)<1.5);
+        From=Stop;
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEQuestSpawnTest,"ACE.Plugins.AutoQuest.TriggeredSpawn",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEQuestSpawnTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    FACEAutoQuestState State;
+    State.Running=true;
+    auto& R=State.Run;
+    R.Index=Catalog().IndexOfByPredicate([](const auto& Q){return Q.NPC==6848&&Q.Offers.Num()&&Q.Offers[0].WCID==6879;});
+    if(!TestTrue(TEXT("Dryreach event data"),R.Index!=INDEX_NONE&&CollectionSite(6880)))return false;
+    R.Change(EPhase::Hunt,1.);
+    auto& Seq=R.Sequence;
+    Seq.Plan(R.Index,0,{},0xdb740109);
+    if(!TestTrue(TEXT("Dialogue followed by a key hunt"),Seq.Steps.Num()==2&&Seq.Steps[1].Output==6880))return false;
+    auto Speak=[&](double Now)
+    {
+        R.Speaker=101;Seq.Pending=Now;
+        const FString Alert=TEXT("Shhhh!  I think I hear someone coming!");
+        State.Observe(Alert,TEXT("Other"),ACEChatMessageType::Tell,Now+1.);
+        State.Observe(TEXT("Find my belongings"),TEXT("Dansha-Ki"),ACEChatMessageType::Tell,Now+2.);
+        TestFalse(TEXT("Only her alert confirms the trigger"),Seq.Confirmed);
+        State.Observe(Alert,TEXT("Dansha-Ki"),ACEChatMessageType::Tell,Now+3.);
+        TestTrue(TEXT("Confirmed alert"),Seq.Confirmed);
+        Seq.Advance();R.Change(EPhase::Hunt,Now+3.);
+        Seq.Destination=*CollectionSite(6880);
+    };
+    Speak(2.);
+    using Action=FRun::ESpawnAction;
+    TestTrue(TEXT("Wait starts upstairs"),R.CheckSpawn(45.,false)==Action::Wait);
+    TestTrue(TEXT("Defense can delay departure without restarting the search"),R.CheckSpawn(57.,true)==Action::Wait);
+    TestTrue(TEXT("Walk outside when empty"),R.CheckSpawn(58.,false)==Action::Move&&R.SpawnStop().Cell==0xdb740023);
+    TestTrue(TEXT("Pause to look outside"),R.CheckSpawn(65.,false)==Action::Wait);
+    TestTrue(TEXT("Return to the generator"),R.CheckSpawn(78.,false)==Action::Move&&R.SpawnStop().Cell==0xdb740104);
+    R.Track(11,Map(0xdb74,106.53,44.50),81.,0xdb740022,16.005);
+    TestTrue(TEXT("Use the sighting's actual room and height"),R.SpawnStop().Cell==0xdb740022&&
+        R.SpawnStop().Point.Equals(FVector(106.53,44.50,16.005),.001));
+    R.Track(0,{},83.);
+    TestTrue(TEXT("An active pickup prevents a revisit"),R.CheckSpawn(226.,true)==Action::Wait&&Seq.Cursor==1);
+    TestTrue(TEXT("Retry only the triggering conversation"),R.CheckSpawn(228.,false)==Action::Revisit&&
+        Seq.Current()&&Seq.Current()->Target==6848&&!Seq.Pending&&!Seq.Confirmed&&!R.Speaker&&!R.Walk&&!R.Patrol);
+    Speak(235.);
+    R.CheckSpawn(250.,false);
+    TestTrue(TEXT("No unbounded NPC retries"),R.CheckSpawn(431.,false)==Action::Expired&&Seq.Cursor==1);
+    Seq.RetriedSpawn=false;
+    Seq.Steps[0].Kind=ETask::Exchange;
+    TestFalse(TEXT("Never replay a hand-in"),Seq.RetrySpawnVisit());
+    Seq.Plan(R.Index,0,{{6880,1}},0xdb740109);
+    TestTrue(TEXT("An existing key bypasses the hunt"),Seq.Steps.Num()==1&&Seq.Current()->Kind==ETask::Visit);
+    Seq.Plan(R.Index,0,{{6879,1}},0xdb740109);
+    TestFalse(TEXT("A recovered pack needs no trigger or guard"),!!Seq.Current());
     return true;
 }
 
@@ -1464,6 +1575,17 @@ bool FACEAutoQuestOutdoorPortalsTest::RunTest(const FString&)
         TestTrue(TEXT("Detect a blocked descent inside a dungeon"),Stalled);
         TestTrue(TEXT("Rebuild a dungeon route from the current floor"),Walk.RetryWalk(Ramp,4.)&&
             !Walk.Walk&&Walk.Plan.IsEmpty()&&Walk.Gallery.IsEmpty());
+        TestFalse(TEXT("A compressed walking slope stays a walk"),
+            ACEDungeonPath::JumpEdge(Ramp.CellId,{30,-40,-27.75},{27,-40,-30}));
+        // A short broken stair is still a jump. Retrying on the lip must
+        // use the same definition as the planner and the movement action.
+        FACEPosition Lip;Lip.CellId=0x644a02c9;Lip.Location={38,-60.5,-15.169};
+        FRun Drop;Drop.NetworkCell=Lip.CellId;
+        Drop.Gallery={Lip.Location,{39.5,-60.5,-18}};
+        Drop.Landing=Drop.Gallery[1];Drop.JumpAt=10.;
+        Drop.Plan.Add({Map(0x644a,35.6,-38.76),TEXT("Lever"),TEXT("Collection"),{}});
+        TestTrue(TEXT("Replan a short drop caught on the takeoff lip"),
+            Drop.RecoverLanding(Lip,12.)&&Drop.Gallery.IsEmpty()&&!Drop.JumpAt);
     }
     TestFalse(TEXT("No obstacle before the portal arrives"),Portals.Grid.Blocks(Player.Location,End));
     {
@@ -2227,6 +2349,162 @@ bool FACEAutoQuestRouteTest::RunTest(const FString&)
     TestTrue(TEXT("Bounded leg"),Straight.Equals(Yaraq+FVector2D(.3,0),1.e-6));
     const FVector2D Detour=WalkPoint(Yaraq,Yaraq+FVector2D(1,0),{Yaraq+FVector2D(.12,0)});
     TestTrue(TEXT("Avoid a hostile in the lane"),FMath::Abs(Detour.Y-Yaraq.Y)>.05&&Detour.X>Yaraq.X);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestCorpseDefenseTest,"ACE.Plugins.AutoQuest.CorpseDefense",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEAutoQuestCorpseDefenseTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    auto Read=[](const FString& Json)
+    {
+        TSharedPtr<FJsonObject> Obj;
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Obj);
+        return Obj;
+    };
+    FRun Run;
+    Run.Index=Catalog().IndexOfByPredicate([](const auto& Q){return Q.NPC==6848&&Q.Offers.Num()&&Q.Offers[0].WCID==6879;});
+    if(!TestTrue(TEXT("Dryreach Rescue"),Run.Index!=INDEX_NONE))return false;
+    const auto& Quest=Catalog()[Run.Index];
+    Run.Change(EPhase::Hunt,100.);
+    auto& Seq=Run.Sequence;
+    Seq.Plan(Run.Index,0,{},0xdb740022);
+    if(!TestTrue(TEXT("Visit Dansha-Ki first"),Seq.Current()&&Seq.Current()->Kind==ETask::Visit))return false;
+    Seq.Advance();
+    if(!TestTrue(TEXT("The next step needs the guard's key"),Seq.Current()&&Seq.Current()->Output==6880&&CollectionSite(6880)))return false;
+    Seq.Destination=*CollectionSite(6880);
+    Seq.Objective.Item=ComponentName(6880);
+    FString Source,Error;
+    FACEPluginVM VM;
+    FFileHelper::LoadFileToString(Source,*(IPluginManager::Get().FindPlugin(TEXT("ACEClient"))->GetBaseDir()/TEXT("ClientMods/ucm/main.lua")));
+    if(!TestTrue(TEXT("UCM loaded"),VM.Load(Source,Error)))return false;
+    auto World=Read(TEXT(R"({"health":100,"max_health":100,"stamina":100,"max_stamina":100,"mana":100,"max_mana":100,"player":1,
+        "position":{"cell":3681812514,"x":106.528243,"y":44.501554,"z":16.005},
+        "inventory":[{"id":50,"wcid":50,"name":"Sword","type":1,"identified":true,"can_wield":true,"equipped":true,"damage":30,"damage_type":1}],
+        "targets":[],"spells":[],"enchantments":[],"corpses":[
+        {"id":700,"cell":3681812740,"name":"Corpse of Tumerok Guard","identified":true,"distance":5,"x":102,"y":43,"z":17.2},
+        {"id":701,"name":"Corpse of Tumerok","identified":true,"distance":1}]})"));
+    auto Creature=[&](const TCHAR* Json){return MakeShared<FJsonValueObject>(Read(Json));};
+    auto Seen=MakeShared<FJsonObject>(*World);
+    const auto FirstCorpse=Run.FocusSpawnLoot(*Seen);
+    TestTrue(TEXT("Guard dead before first sighting is still recognized"),FirstCorpse&&FirstCorpse->GetNumberField(TEXT("id"))==700.);
+    TestEqual(TEXT("Leave ordinary Tumerok corpses alone"),Seen->GetArrayField(TEXT("corpses")).Num(),1);
+    Seen->SetArrayField(TEXT("corpses"),{
+        Creature(TEXT(R"({"id":704,"name":"Corpse of Tumerok Guard","own_kill":false})")),
+        Creature(TEXT(R"({"id":703,"name":"Corpse of Tumerok Scout","rare":true})"))});
+    TestFalse(TEXT("Do not navigate to another player's kill"),Run.FocusSpawnLoot(*Seen).IsValid());
+    TestEqual(TEXT("Preserve rare and normal ownership checks"),Seen->GetArrayField(TEXT("corpses")).Num(),2);
+    auto Guard=Creature(TEXT(R"({"id":51,"name":"Tumerok","distance":3,"identified":true,"line_of_sight":true,"cell":3681812514,"x":103.8,"y":43.6,"z":16.65})"));
+    auto Side=Creature(TEXT(R"({"id":52,"name":"Tumerok","distance":3,"identified":true,"cell":3681812514,"x":106.5,"y":47.5,"z":16})"));
+    auto Below=Creature(TEXT(R"({"id":53,"name":"Tumerok","distance":5,"cell":3681812514,"x":103.8,"y":43.6,"z":12})"));
+    TSharedPtr<FJsonObject> Intent;
+    {
+        FACEPluginVM Combat;
+        if(!Combat.Load(Source,Error))return false;
+        auto Fight=MakeShared<FJsonObject>(*World);
+        Fight->SetNumberField(TEXT("time"),100.);
+        Fight->SetBoolField(TEXT("ready"),true);
+        Fight->SetArrayField(TEXT("targets"),{
+            Creature(TEXT(R"({"id":21,"name":"Tumerok Scout","distance":1,"identified":true})")),
+            Creature(TEXT(R"({"id":22,"name":"Tumerok Guard","distance":1.5,"identified":true})"))});
+        Fight->SetArrayField(TEXT("corpses"),{Creature(TEXT(R"({"id":23,"name":"Corpse of Tumerok Fighter","distance":1,"identified":true})"))});
+        Run.FocusSpawnLoot(*Fight);
+        auto P=Read(TEXT(R"({"buffing":false,"manual_combat":true,"combat":"melee"})"));
+        Configure(Quest,Run,*P,16.,true);
+        if(!Combat.Step(Fight,P,Intent,Error,true)||!Intent){AddError(Error);return false;}
+        TestEqual(TEXT("Attack before looting an unrelated kill"),Intent->GetStringField(TEXT("action")),FString(TEXT("attack")));
+        TestEqual(TEXT("Prefer the key carrier to a closer scout"),Intent->GetNumberField(TEXT("target")),22.);
+    }
+    auto Step=[&](double Time,bool Walking,const TCHAR* Expected)
+    {
+        auto S=MakeShared<FJsonObject>(*World);
+        S->SetNumberField(TEXT("time"),Time);
+        S->SetBoolField(TEXT("busy"),Walking);S->SetBoolField(TEXT("ready"),!Walking);
+        S->SetBoolField(TEXT("loot_approaching"),Walking);
+        auto P=Read(TEXT(R"({"buffing":false,"manual_combat":true,"combat":"melee","corpse_attempts":1})"));
+        if(!Run.DefendLoot(Quest,*S,*P,0,0.,Time))
+        {
+            Run.FocusSpawnLoot(*S);
+            Configure(Quest,Run,*P,16.,true);
+        }
+        Intent.Reset();
+        if(!VM.Step(S,P,Intent,Error,true)||!Intent){AddError(TEXT("UCM decision failed ")+Error);return false;}
+        FString Action,Status;
+        Intent->TryGetStringField(TEXT("action"),Action);Intent->TryGetStringField(TEXT("status"),Status);
+        return TestEqual(*FString::Printf(TEXT("At %.1f (%s)"),Time,*Status),Action,FString(Expected));
+    };
+    if(!Step(101.,false,TEXT("open_corpse")))return false;
+    TestEqual(TEXT("Guard before unrelated nearer kill"),Intent->GetNumberField(TEXT("item")),700.);
+    Run.LootCorpse=700;Run.LootUntil=121.;
+    World->SetArrayField(TEXT("targets"),{Below,Side,Guard});
+    Step(101.25,true,TEXT("pause_loot_approach"));
+    if(!Step(101.5,false,TEXT("move")))return false;
+    TestEqual(TEXT("Close to the stair blocker"),Intent->GetNumberField(TEXT("target")),51.);
+    Guard->AsObject()->SetNumberField(TEXT("distance"),1.5);
+    if(!Step(102.,false,TEXT("attack")))return false;
+    TestEqual(TEXT("Fight the blocker"),Intent->GetNumberField(TEXT("target")),51.);
+    Guard->AsObject()->SetNumberField(TEXT("health_fraction"),0.);
+    if(!Step(103.,false,TEXT("open_corpse")))return false;
+    TestEqual(TEXT("Resume the key corpse without blacklisting it"),Intent->GetNumberField(TEXT("item")),700.);
+    Guard->AsObject()->SetNumberField(TEXT("health_fraction"),1.);
+    World->SetNumberField(TEXT("container"),700);World->SetBoolField(TEXT("container_is_corpse"),true);
+    World->SetBoolField(TEXT("contents_ready"),true);
+    World->SetArrayField(TEXT("contents"),{Creature(TEXT(R"({"id":91,"name":"Bone Engraved Key","wcid":6880,"type":8,"identified":true,"count":1})"))});
+    if(!Step(104.,false,TEXT("loot")))return false;
+    TestEqual(TEXT("Open corpse transfers the key before further combat"),Intent->GetNumberField(TEXT("item")),91.);
+    TestTrue(TEXT("Only a real receipt advances the quest"),!Run.LootCorpse&&Seq.Current()&&Seq.Current()->Output==6880);
+
+    // An owned rare uses the same defense without losing its separate
+    // confirmation state. Never pursue through closed doors or down a storey.
+    World->SetNumberField(TEXT("container"),0);
+    World->SetArrayField(TEXT("contents"),{});
+    Guard->AsObject()->SetBoolField(TEXT("line_of_sight"),false);
+    Run.Rares.Corpse=700;Run.Rares.Deadline=150.;
+    FJsonObject P;
+    auto Threat=[&](double Age)
+    {
+        FJsonObject S=*World;
+        return Run.DefendLoot(Quest,S,P,52,Age,105.);
+    };
+    TestFalse(TEXT("Occluded blocker, lower floor and stale attacker are ignored"),Threat(4.));
+    TestTrue(TEXT("A fresh hit from the side can interrupt the rare approach"),Threat(.1));
+    TestTrue(TEXT("Rare is still owed"),Run.Rares.Corpse==700&&Run.Rares.Deadline==150.);
+    Run.Rares.Item=91;
+    TestFalse(TEXT("Never interrupt the transfer receipt"),Threat(.1));
+    Run.Rares={};
+
+    // Local cancellation out of range does not produce a server UseDone.
+    // With no blocker in sight, bound the wait and let another corpse proceed.
+    FACEPluginVM Retry;
+    if(!Retry.Load(Source,Error))return false;
+    World->SetArrayField(TEXT("targets"),{});
+    auto Profile=Read(TEXT(R"({"buffing":false})"));
+    Configure(Quest,Run,*Profile,16.,true);
+    Profile->SetNumberField(TEXT("corpse_attempts"),1);
+    Profile->SetNumberField(TEXT("corpse_blacklist_seconds"),20);
+    auto RetryStep=[&](double At)
+    {
+        World->SetNumberField(TEXT("time"),At);
+        if(!Retry.Step(World,Profile,Intent,Error,true)||!Intent){AddError(Error);return 0;}
+        int32 Body=0;
+        Intent->TryGetNumberField(TEXT("item"),Body);
+        return Body;
+    };
+    TestEqual(TEXT("Attempt the guard again"),RetryStep(110.),700);
+    World->SetNumberField(TEXT("quest_loot_resume"),700);
+    World->SetBoolField(TEXT("loot_approaching"),false);
+    TestEqual(TEXT("Allow late container response"),RetryStep(111.),0);
+    TestEqual(TEXT("No twenty second wait for a cancelled walk"),RetryStep(113.),701);
+    Run.LootCorpse=701;Run.LootUntil=133.;
+    auto Remaining=World->GetArrayField(TEXT("corpses"));
+    Remaining.SetNum(1);
+    World->SetArrayField(TEXT("corpses"),Remaining);
+    TestFalse(TEXT("Do not pursue a despawned corpse"),Run.DefendLoot(Quest,*World,*Profile,52,.1,117.));
+    TestEqual(TEXT("A physical failure respects the configured retry limit"),RetryStep(117.),0);
+    TestEqual(TEXT("Retry after the cooldown"),RetryStep(134.),700);
+    Run.Change(EPhase::Return,135.);
+    TestTrue(TEXT("No stale corpse preference on return"),Run.LootCreatureName.IsEmpty()&&!Run.LootCorpse);
     return true;
 }
 

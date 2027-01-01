@@ -2267,6 +2267,7 @@ void UACEPluginSubsystem::ObserveTargetSpellCast(int32 Spell,int32 Target)
         if(!AutoQuest->Running&&(AutoQuest->Session.Pin()!=C->GetSession()||AutoQuest->Player!=C->GetPlayerGuid()||
            AutoQuest->Server!=C->GetServerName()))
         {
+            AutoQuest->FlushRewards(UserDirectory());
             *AutoQuest={};AutoQuest->Session=C->GetSession();AutoQuest->Player=C->GetPlayerGuid();AutoQuest->Server=C->GetServerName();
         }
         AutoQuest->LoadPortalLinks(UserDirectory());

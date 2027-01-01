@@ -1,6 +1,7 @@
 #include "Mods/ACEDungeonPath.h"
 #include "Mods/ACEAutoQuest.h"
 #include "ACEDatSubsystem.h"
+#include "ACEClientSubsystem.h"
 #include "Dat/ACELandblockMeshBuilder.h"
 #include "Mods/ACEPluginTerrain.h"
 #include "Algo/Reverse.h"
@@ -10,6 +11,8 @@ namespace ACEDungeonPath
 // Half-metre samples in AC block-local coordinates. Multiple floors may share
 // the same XY. Only physical room-to-room connections can join samples.
 constexpr double Pitch=.5, Radius=.48, Step=.5, Height=1.85;
+constexpr double JumpPenalty=8.;
+constexpr int MinLandingSteps=3,MaxLandingSteps=6;
 constexpr int MaxSamples=100000;
 
 bool FPortalObstacle::Blocks(FVector From,FVector To) const
@@ -62,13 +65,21 @@ static const FJump Crossings[]={
     {0x1fd,{76,-110,-18},{64,-110,-18}}
 };
 // LinkLandings only connects cardinal samples across a verified shaft.
-// Keep both ends when compressing the path. A steep ramp or a normal
-// descending stair cannot span four metres in three horizontal metres.
+// Preserve both ends on compression. A drop must exceed the steepest
+// continuous walkable slope plus a step over this span. This also covers
+// short broken stairs without mistaking an ordinary ramp for a jump.
+static bool ExceedsWalkableDrop(double Span,double Down)
+{
+    constexpr double FloorZ=ACEPluginTerrain::WalkableZ;
+    static const double MaxGrade=FMath::Sqrt(1./(FloorZ*FloorZ)-1.);
+    return Down>Span*MaxGrade+Step+.001;
+}
 static bool LedgeDrop(FVector From,FVector To)
 {
     const double Span=FVector::Dist2D(From,To);
-    return From.Z-To.Z>=4.&&Span>=1.49&&Span<=3.01&&
-        (FMath::IsNearlyEqual(From.X,To.X,.01)||FMath::IsNearlyEqual(From.Y,To.Y,.01));
+    return Span>=MinLandingSteps*Pitch-.01&&Span<=MaxLandingSteps*Pitch+.01&&
+        (FMath::IsNearlyEqual(From.X,To.X,.01)||FMath::IsNearlyEqual(From.Y,To.Y,.01))&&
+        ExceedsWalkableDrop(Span,From.Z-To.Z);
 }
 bool JumpEdge(uint32 Cell,FVector From,FVector To)
 {
@@ -76,6 +87,48 @@ bool JumpEdge(uint32 Cell,FVector From,FVector To)
     for(const auto& Jump:Crossings)
         if((Cell>>16)==Jump.Block&&From.Equals(Jump.From,.05)&&To.Equals(Jump.To,.05))return true;
     return false;
+}
+
+// Walk up to a shaft before charging. At a ramp's foot the lower sphere
+// can still rest on the slope above the sampled floor.
+constexpr double DropRadius=Radius*(1./ACEPluginTerrain::WalkableZ-1.)+.01;
+double ApproachRadius(TConstArrayView<FVector> Gallery)
+{
+    return Gallery.Num()>=2&&LedgeDrop(Gallery[0],Gallery[1])?DropRadius:.45;
+}
+
+TOptional<FJumpInput> PlanJump(const UACEClientSubsystem& Client,FVector Position,FVector Takeoff,FVector Landing)
+{
+    const double Speed=Client.GetLocomotionSpeed(true);
+    const FVector2D Travel(Landing-Position);
+    const double Span=Travel.Size(),Rise=Landing.Z-Position.Z;
+    if(Speed<=0.||Span<=0.||Client.GetMovementBurden()>=2.f)return {};
+    // A deep shaft needs very little speed to reach the floor below. With
+    // minimum charge the lower sphere can land back on the lip before it
+    // clears the edge. Check progress along the outward normal at the
+    // descending crossing of the takeoff plane, from the actual launch pose.
+    const bool Drop=LedgeDrop(Takeoff,Landing);
+    const FVector2D Out=FVector2D(Landing-Takeoff).GetSafeNormal();
+    for(int Percent=1;Percent<=100;++Percent)
+    {
+        const double Charge=Percent*.01;
+        const double Apex=Client.GetJumpHeight(Charge);
+        if(Apex<=FMath::Max(0.,Rise))continue;
+        const double Ascent=FMath::Sqrt(2.*Apex/9.8);
+        const double Flight=Ascent+FMath::Sqrt(2.*(Apex-Rise)/9.8);
+        const double Forward=Span/(Flight*Speed);
+        if(Forward>.98)continue;
+        if(Drop)
+        {
+            const double AboveLip=Apex+Position.Z-Takeoff.Z;
+            if(AboveLip<=0.)continue;
+            const double ClearTime=Ascent+FMath::Sqrt(2.*AboveLip/9.8);
+            const auto Beyond=FVector2D(Position-Takeoff)+Travel*(ClearTime/Flight);
+            if((Beyond|Out)<Radius)continue;
+        }
+        return FJumpInput{Charge,Forward};
+    }
+    return {};
 }
 
 struct FNode
@@ -88,6 +141,9 @@ struct FNode
     double Cost=MAX_dbl;
     int Clearance=10;
     bool Blocked=false,Terrain=false;
+    // A shaft uses a cardinal slot, but provides no floor beside this node.
+    uint8 Drops=0;
+    bool Walks(int D) const {return Links[D]>=0&&!(Drops&(1<<D));}
     FVector2f Grade=FVector2f::ZeroVector;
 };
 
@@ -213,24 +269,32 @@ struct FGrid
     {
         for(auto& S:Nodes)if(!S.Blocked&&S.Clearance==1)
         {
-            for(int D=0;D<4;++D)if(S.Links[D]<0&&S.Links[(D+2)%4]>=0)
+            for(int D=0;D<4;++D)if(S.Links[D]<0&&S.Walks((D+2)%4))
             {
                 const FIntPoint Origin(FMath::RoundToInt(S.P.X/Pitch),FMath::RoundToInt(S.P.Y/Pitch));
-                int Best=INDEX_NONE;
-                for(int K=1;K<=6;++K)
+                int Landing=INDEX_NONE;
+                for(int K=1;K<=MaxLandingSteps;++K)
                 {
                     const auto* Head=Columns.Find(Origin+FIntPoint(DX[D]*K,DY[D]*K));
                     if(!Head)continue;
+                    int Best=INDEX_NONE;
                     bool Stop=false;
                     for(int J=*Head;J>=0;J=Nodes[J].Next)
                     {
                         const auto& T=Nodes[J];
                         const double Down=S.P.Z-T.P.Z;
                         if(Down< -Height)continue;
-                        if(Down<=Step){Stop=true;break;}
+                        // Link() already handled walkable steps. A floor just
+                        // below a ramp edge is neither a walking connection
+                        // nor an open shaft to the storey underneath it.
+                        if(!ExceedsWalkableDrop(FMath::Max(MinLandingSteps,K)*Pitch,Down)){Stop=true;break;}
                         // New Hive's lower shaft is four storeys deep.
                         const double Limit=(S.Cell>>16)==0x28d&&S.P.Z>=-73.&&T.P.Z>=-96.1?24.1:12.1;
-                        if(Down>Limit||T.Blocked||T.Clearance<2||K<3||T.Links[D]<0)continue;
+                        if(Down>Limit||T.Blocked||T.Clearance<2||K<MinLandingSteps||!T.Walks(D))continue;
+                        // The middle of a ramp can be under the lip even
+                        // when approached sideways. Require level footing
+                        // for inferred landings. Link() handles ramp travel.
+                        if(!T.Grade.IsNearlyZero(.01f))continue;
                         if(Best>=0&&Nodes[Best].P.Z>=T.P.Z)continue;
                         // Follow only the short, vertical chain of cells inside
                         // this shaft. No sideways hops into adjacent corridors.
@@ -251,8 +315,25 @@ struct FGrid
                         if(Cells.Contains(T.Cell))Best=J;
                     }
                     if(Stop)break;
-                    if(Best>=0){S.Links[D]=Best;break;}
+                    if(Best<0)
+                    {
+                        if(Landing>=0)break;
+                        continue;
+                    }
+                    // A short target deep below us needs a high arc to clear
+                    // the lip. Prefer a little more travel on the same floor
+                    // to avoid the lintel. Test each column as before, never
+                    // extend over a hole, wall or change of floor.
+                    if(Landing>=0&&(Nodes[Landing].Links[D]!=Best||
+                        FMath::Abs(Nodes[Best].P.Z-Nodes[Landing].P.Z)>.01))break;
+                    Landing=Best;
+                    // Travel by the time we descend to launch height is the
+                    // fraction 2 * ascent / flight of the horizontal span.
+                    constexpr double MinApex=.35; // GetJumpHeight lower bound
+                    const double FlightRatio=(1.+FMath::Sqrt(1.+(S.P.Z-Nodes[Best].P.Z)/MinApex))*.5;
+                    if(K*Pitch+DropRadius>=(Radius+DropRadius)*FlightRatio)break;
                 }
+                if(Landing>=0){S.Links[D]=Landing;S.Drops|=1<<D;}
             }
         }
     }
@@ -398,7 +479,7 @@ struct FGrid
             if(!Jumps.IsEmpty())if(const int* Id=Jumps.Find(V.Id))
             {
                 auto& T=Nodes[*Id];
-                const double Cost=S.Cost+FVector::Distance(S.P,T.P)+8.;
+                const double Cost=S.Cost+FVector::Distance(S.P,T.P)+JumpPenalty;
                 if(Cost<T.Cost)
                 {
                     T.Cost=Cost;T.Prev=V.Id;
@@ -408,9 +489,13 @@ struct FGrid
             for(int D=0;D<8;++D)
             {
                 const int J=S.Links[D];if(J<0)continue;
-                if(D>=4&&(S.Links[D-4]<0||S.Links[(D-3)%4]<0)&&!ThroughOpening(S,Nodes[J],D))continue;
+                if(D>=4&&(!S.Walks(D-4)||!S.Walks((D-3)%4))&&!ThroughOpening(S,Nodes[J],D))continue;
                 auto& T=Nodes[J];
-                const double Cost=S.Cost+FVector::Distance(S.P,T.P)*(1.+4./(T.Clearance*T.Clearance));
+                // Only a shaft link skips adjacent grid samples. Prefer a
+                // nearby walk down the ramp, especially for tight landings.
+                const bool Drop=(S.Drops&(1<<D))!=0;
+                const double Travel=FVector::Distance(S.P,T.P)+(Drop?JumpPenalty:0.);
+                const double Cost=S.Cost+Travel*(1.+4./(T.Clearance*T.Clearance));
                 if(Cost>=T.Cost)continue;
                 T.Cost=Cost;T.Prev=V.Id;
                 Open.HeapPush(FVisit{J,Cost,Cost+FVector::Distance(T.P,Nodes[End].P)});

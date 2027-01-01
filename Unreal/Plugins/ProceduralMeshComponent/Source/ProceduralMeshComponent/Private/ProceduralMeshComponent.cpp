@@ -1427,6 +1427,33 @@ FBoxSphereBounds UProceduralMeshComponent::CalcBounds(const FTransform& LocalToW
 	return Ret;
 }
 
+void UProceduralMeshComponent::GetMeshId(FString& OutMeshId)
+{
+	// UE 5.9 leaves complex geometry out of BodySetupGuid. The physics DDC
+	// asks the provider for this part of the key. Match GetPhysicsTriMeshData,
+	// including per-triangle material assignments, without copying the mesh.
+	FXxHash128Builder Hash;
+	const bool bCopyUVs = UPhysicsSettings::Get()->bSupportUVFromHitResults;
+	Hash.Update(&bCopyUVs, sizeof(bCopyUVs));
+	for (int32 Index = 0; Index < ProcMeshSections.Num(); ++Index)
+	{
+		const FProcMeshSection& Section = ProcMeshSections[Index];
+		if (!Section.bEnableCollision) continue;
+		const int32 Counts[] = { Index, Section.ProcVertexBuffer.Num(), Section.ProcIndexBuffer.Num() };
+		Hash.Update(Counts, sizeof(Counts));
+		for (const FProcMeshVertex& Vertex : Section.ProcVertexBuffer)
+		{
+			const FVector3f Position(Vertex.Position);
+			Hash.Update(&Position, sizeof(Position));
+			if (bCopyUVs) Hash.Update(&Vertex.UV0, sizeof(Vertex.UV0));
+		}
+		Hash.Update(MakeMemoryView(Section.ProcIndexBuffer));
+	}
+	TStringBuilder<64> Key;
+	Key << TEXT("ProcMesh_") << Hash.Finalize();
+	OutMeshId = Key.ToString();
+}
+
 bool UProceduralMeshComponent::GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const
 {
 	for (const FProcMeshSection& Section : ProcMeshSections)

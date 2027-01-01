@@ -295,6 +295,7 @@ void FRun::Change(EPhase Next,double Now)
     }
     Phase=Next;WaitingAtSpawn=0;Sent=0;Attempts=0;WaitingForPortal=false;Speaker=0;PortalWCID=0;
     Portals.Detour.Reset();Portals.RetryAt=0;Portals.PendingCorpse=0;Portals.Grid.Destination=0;
+    LootCorpse=0;LootUntil=0;LootCreatureName.Reset();
     ClosestDistance=MAX_dbl;WalkedSinceProgress=0;
     Walk.Reset();Plan.Reset();Best=MAX_dbl;LastProgress=Now;++Revision;
     Travel={};PortalCell=0;Gallery.Reset();ApproachPlanned=false;Overland=false;RetryPath=0;ExistingGateways.Reset();
@@ -438,7 +439,8 @@ bool FRun::RecoverLanding(const FACEPosition& Player,double Now)
     const auto& Start=Gallery[0];
     const auto& At=Player.Location;
     // A short drop can leave the collision cylinder caught on the lip.
-    const bool OnLip=Start.Z-Landing.Z>=4.&&FVector::Dist2D(At,Start)<=.8&&FMath::Abs(At.Z-Start.Z)<=.35;
+    const bool OnLip=Start.Z>Landing.Z&&ACEDungeonPath::JumpEdge(Player.CellId,Start,Landing)&&
+        FVector::Dist2D(At,Start)<=.8&&FMath::Abs(At.Z-Start.Z)<=.35;
     // Landing momentum can carry the player past a flat gap. Only replan
     // on the far side, close to the intended floor and line of travel.
     const FVector2D Forward=FVector2D(Landing-Start).GetSafeNormal();
@@ -484,6 +486,75 @@ bool FRun::RetryWalk(const FACEPosition& Player,double Now)
     Gallery.Reset();Walk.Reset();ApproachPlanned=false;RetryPath=0;
     LastWalkAttempt=StalledSeconds=0;Best=MAX_dbl;++Revision;
     return true;
+}
+
+FCollectionSite::FStop FRun::SpawnStop() const
+{
+    if(!SightId||!SightRoom)return Sequence.Destination.Stop(Patrol);
+    const FVector2D Local=(SightPoint-Map(SightRoom>>16,0.,0.))*240.;
+    return {SightRoom,FVector(Local,SightZ)};
+}
+
+FRun::ESpawnAction FRun::CheckSpawn(double Now,bool Occupied)
+{
+    // Only called at a search stop. Walking upstairs and combat can take
+    // longer than the normal pickup timeout. Keep one clock across stops.
+    LastProgress=Now;
+    if(!Sequence.SpawnSince)Sequence.SpawnSince=Now;
+    if(!WaitingAtSpawn)WaitingAtSpawn=Now;
+    // A cast or inventory receipt postpones departure, but must not
+    // restart the dwell clock every time the player defends the stairs.
+    if(Occupied)return ESpawnAction::Wait;
+    if(!SightId&&Now-Sequence.SpawnSince>=180.)
+    {
+        if(!Sequence.RetrySpawnVisit())return ESpawnAction::Expired;
+        Patrol=0;
+        SightId=SightRoom=0;
+        DeferredSightings.Reset();
+        Change(EPhase::Hunt,Now);
+        return ESpawnAction::Revisit;
+    }
+    if(Now-WaitingAtSpawn<12.)return ESpawnAction::Wait;
+    if(SightId)
+    {
+        // The object remains obscured at its reported position.
+        DeferredSightings.Add(SightId,Now+30.);
+        SightId=SightRoom=0;
+    }
+    else if(Sequence.Destination.Circuit.IsEmpty())return ESpawnAction::Wait;
+    Patrol=(Patrol+1)%(Sequence.Destination.Circuit.Num()+1);
+    Change(EPhase::Hunt,Now);
+    return ESpawnAction::Move;
+}
+
+TSharedPtr<FJsonObject> FRun::FocusSpawnLoot(FJsonObject& Snapshot) const
+{
+    // Rare handling has already seen the whole snapshot. A guard can die
+    // before we see it, so have its authored name ready for the first corpse.
+    const TArray<TSharedPtr<FJsonValue>>* Corpses=nullptr;
+    if(!Snapshot.TryGetArrayField(TEXT("corpses"),Corpses)||Corpses->IsEmpty())return {};
+    const FString Name=LootCreatureName.IsEmpty()?FString(Sequence.Destination.Entrance):LootCreatureName;
+    const FString Corpse=TEXT("Corpse of ")+Name;
+    TArray<TSharedPtr<FJsonValue>> Matches;
+    TSharedPtr<FJsonObject> Nearest;
+    for(const auto& Value:*Corpses)
+    {
+        const auto Body=Value->AsObject();
+        FString Label;
+        bool Rare=false,Looted=false,Owned=false;
+        if(!Body||!Body->TryGetStringField(TEXT("name"),Label))continue;
+        if(Label!=Corpse&&Label!=Name)
+        {
+            if(Body->TryGetBoolField(TEXT("rare"),Rare)&&Rare)Matches.Add(Value);
+            continue;
+        }
+        Matches.Add(Value); // UCM still enforces ownership and loot permissions.
+        if(Nearest||(Body->TryGetBoolField(TEXT("looted"),Looted)&&Looted)||
+            (Body->TryGetBoolField(TEXT("own_kill"),Owned)&&!Owned))continue;
+        Nearest=Body;
+    }
+    Snapshot.SetArrayField(TEXT("corpses"),MoveTemp(Matches));
+    return Nearest;
 }
 
 void FRun::Track(uint32 Id,FVector2D At,double Now,uint32 Room,double Z)
@@ -588,7 +659,7 @@ void Configure(const FQuest& Quest,const FRun& Run,FJsonObject& Profile,double H
     {
         const FVector2D At=Run.Walk.GetValue();
         auto Waypoint=Point(At,Run.Gallery.IsEmpty()?Height:Run.Gallery[0].Z);
-        if(!Run.Gallery.IsEmpty())Profile.SetNumberField(TEXT("waypoint_radius"),.45);
+        if(!Run.Gallery.IsEmpty())Profile.SetNumberField(TEXT("waypoint_radius"),Run.NetworkCell?ACEDungeonPath::ApproachRadius(Run.Gallery):.45);
         if(Run.NetworkCell)
         {
             // Dungeon coordinates are local to the landblock and can be negative.
@@ -607,6 +678,11 @@ void Configure(const FQuest& Quest,const FRun& Run,FJsonObject& Profile,double H
     const bool Looting=Hunt&&((!Active&&Quest.TrophyHunt())||(Site&&Site->Creature&&(!Site->Portal||Site->Contains(Run.NetworkCell))));
     Profile.SetBoolField(TEXT("looting"),Looting);
     Profile.SetBoolField(TEXT("loot_priority"),Looting);
+    Profile.RemoveField(TEXT("quest_loot_creature"));
+    const bool Spawn=Looting&&Site&&Site->SpawnNPC;
+    const FString CreatureName=Spawn&&Run.LootCreatureName.IsEmpty()?FString(Site->Entrance):Run.LootCreatureName;
+    if(Looting&&Site&&Site->Creature&&!CreatureName.IsEmpty())
+        Profile.SetStringField(TEXT("quest_loot_creature"),CreatureName);
     Profile.SetNumberField(TEXT("loot_range"),30);
     if(Looting)
     {
@@ -628,15 +704,17 @@ void Configure(const FQuest& Quest,const FRun& Run,FJsonObject& Profile,double H
     }
     Profile.SetArrayField(TEXT("loot_rules"),Loot);
     TSet<FString> Names;
-    if(Hunt&&!Active)for(const auto& Target:Quest.Targets)
+    auto Prioritize=[&](const FString& Name)
     {
-        if(Names.Contains(Target.Name))continue;
-        Names.Add(Target.Name);
+        if(Names.Contains(Name))return;
+        Names.Add(Name);
         auto Primary=MakeShared<FJsonObject>();
-        Primary->SetStringField(TEXT("name"),Target.Name);Primary->SetBoolField(TEXT("exact"),true);
+        Primary->SetStringField(TEXT("name"),Name);Primary->SetBoolField(TEXT("exact"),true);
         Primary->SetNumberField(TEXT("priority"),99);
         Monsters.Add(MakeShared<FJsonValueObject>(Primary));
-    }
+    };
+    if(Spawn)Prioritize(CreatureName);
+    if(Hunt&&!Active)for(const auto& Target:Quest.Targets)Prioritize(Target.Name);
     auto Defense=MakeShared<FJsonObject>();
     Defense->SetBoolField(TEXT("default"),true);Defense->SetNumberField(TEXT("priority"),1);
     Monsters.Add(MakeShared<FJsonValueObject>(Defense));
@@ -652,6 +730,87 @@ void Configure(const FQuest& Quest,const FRun& Run,FJsonObject& Profile,double H
     Profile.SetNumberField(TEXT("approach_range"),Hunt?45:6);
 }
 
+static bool CloseThreat(const TSharedPtr<FJsonValue>& Value,uint32& Id,double& Range)
+{
+    const TSharedPtr<FJsonObject>* Row=nullptr;
+    double Health=1.;
+    bool Visible=true;
+    return Value&&Value->TryGetObject(Row)&&(*Row)->TryGetNumberField(TEXT("id"),Id)&&Id&&
+        (*Row)->TryGetNumberField(TEXT("distance"),Range)&&Range<=6.&&
+        (!(*Row)->TryGetBoolField(TEXT("line_of_sight"),Visible)||Visible)&&
+        (!(*Row)->TryGetNumberField(TEXT("health_fraction"),Health)||Health>0.);
+}
+
+static void FocusDefense(const FQuest& Quest,const FRun& Run,FJsonObject& Snapshot,FJsonObject& Profile,
+    TSharedPtr<FJsonValue> Target,bool Approach)
+{
+    Configure(Quest,Run,Profile,0.,true);
+    for(const TCHAR* Key:{TEXT("navigation"),TEXT("open_doors"),TEXT("looting"),TEXT("loot_priority")})
+        Profile.SetBoolField(Key,false);
+    Profile.SetBoolField(TEXT("approach"),Approach);
+    Profile.SetArrayField(TEXT("route"),{});
+    Profile.SetNumberField(TEXT("radius"),6.);
+    Profile.SetNumberField(TEXT("approach_range"),6.);
+    Snapshot.SetArrayField(TEXT("targets"),{Target});
+}
+
+bool FRun::DefendLoot(const FQuest& Quest,FJsonObject& Snapshot,FJsonObject& Profile,
+    uint32 Attacker,double AttackAge,double Now)
+{
+    // Interrupt only the walk to a closed corpse. Leave an open container,
+    // a pending transfer and the rare item's inventory receipt alone.
+    uint32 Open=0;
+    Snapshot.TryGetNumberField(TEXT("container"),Open);
+    if(Open||Now>=LootUntil)LootCorpse=0;
+    const uint32 Wanted=Rares.Corpse?Rares.Corpse:LootCorpse;
+    if(!Wanted||Open||Rares.Item)return false;
+    // UCM can still be waiting on a local cancellation after despawn.
+    // Keep the request ID until the next open, step or pending deadline.
+    if(Wanted==LootCorpse)Snapshot.SetNumberField(TEXT("quest_loot_resume"),Wanted);
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    const TSharedPtr<FJsonObject>* Body=nullptr;
+    if(Snapshot.TryGetArrayField(TEXT("corpses"),Rows))for(const auto& Value:*Rows)
+    {
+        const TSharedPtr<FJsonObject>* Row=nullptr;
+        uint32 Id=0;bool Looted=false;
+        if(Value&&Value->TryGetObject(Row)&&(*Row)->TryGetNumberField(TEXT("id"),Id)&&Id==Wanted&&
+            !((*Row)->TryGetBoolField(TEXT("looted"),Looted)&&Looted)){Body=Row;break;}
+    }
+    if(!Body||!Snapshot.TryGetArrayField(TEXT("targets"),Rows)||Rows->IsEmpty())return false;
+
+    auto Location=[](const FJsonObject& Row,FVector& Point)
+    {
+        uint32 Cell=0;
+        if(!Row.TryGetNumberField(TEXT("cell"),Cell)||!Row.TryGetNumberField(TEXT("x"),Point.X)||
+            !Row.TryGetNumberField(TEXT("y"),Point.Y)||!Row.TryGetNumberField(TEXT("z"),Point.Z))return false;
+        Point.X+=(Cell>>24)*192.;Point.Y+=((Cell>>16)&255)*192.;
+        return true;
+    };
+    const TSharedPtr<FJsonObject>* Player=nullptr;
+    FVector From,To;
+    const bool Path=Snapshot.TryGetObjectField(TEXT("position"),Player)&&Location(**Player,From)&&Location(**Body,To);
+    TSharedPtr<FJsonValue> Blocker;
+    double Nearest=MAX_dbl;
+    for(const auto& Value:*Rows)
+    {
+        uint32 Id=0;double Range=0.;
+        if(!CloseThreat(Value,Id,Range)||Range>=Nearest)continue;
+        // Use the three-dimensional approach on stairs. A monster in the
+        // room below, behind the player or beside the path need not die.
+        FVector At;
+        const bool InWay=Path&&Location(*Value->AsObject(),At)&&((At-From)|(To-From))>0.&&
+            FMath::PointDistToSegmentSquared(At,From,To)<=FMath::Square(1.25);
+        if(InWay||Range<=2.||(Id==Attacker&&AttackAge>=0.&&AttackAge<=3.))
+        {Blocker=Value;Nearest=Range;}
+    }
+    if(!Blocker)return false;
+    // Melee can close the last few metres to the blocker. Keep the route
+    // and loot cursor untouched so we resume at the same corpse.
+    FocusDefense(Quest,*this,Snapshot,Profile,Blocker,true);
+    Snapshot.SetBoolField(TEXT("quest_loot_blocked"),true);
+    return true;
+}
+
 bool DefendAtContact(const FQuest& Quest,const FRun& Run,FJsonObject& Snapshot,FJsonObject& Profile,
     uint32 Attacker,double Age)
 {
@@ -661,20 +820,9 @@ bool DefendAtContact(const FQuest& Quest,const FRun& Run,FJsonObject& Snapshot,F
     if(!Attacker||Age<0.||Age>3.||!Snapshot.TryGetArrayField(TEXT("targets"),Targets))return false;
     for(const auto& Value:*Targets)
     {
-        const TSharedPtr<FJsonObject>* Row=nullptr;
-        uint32 Id=0;
-        double Range=0.,Health=1.;
-        bool Visible=true;
-        if(!Value||!Value->TryGetObject(Row)||!(*Row)->TryGetNumberField(TEXT("id"),Id)||Id!=Attacker||
-            !(*Row)->TryGetNumberField(TEXT("distance"),Range)||Range>6.||
-            ((*Row)->TryGetBoolField(TEXT("line_of_sight"),Visible)&&!Visible)||
-            ((*Row)->TryGetNumberField(TEXT("health_fraction"),Health)&&Health<=0.))continue;
-        Configure(Quest,Run,Profile,0.,true);
-        for(const TCHAR* Key:{TEXT("navigation"),TEXT("open_doors"),TEXT("approach"),TEXT("looting"),TEXT("loot_priority")})
-            Profile.SetBoolField(Key,false);
-        Profile.SetArrayField(TEXT("route"),{});
-        Profile.SetNumberField(TEXT("radius"),6.);
-        Snapshot.SetArrayField(TEXT("targets"),{Value});
+        uint32 Id=0;double Range=0.;
+        if(!CloseThreat(Value,Id,Range)||Id!=Attacker)continue;
+        FocusDefense(Quest,Run,Snapshot,Profile,Value,false);
         return true;
     }
     return false;
@@ -687,24 +835,48 @@ bool FACEAutoQuestState::Checking(double Now) const
     return Requested>0&&!Unsupported&&Now-Requested<8.&&(Received<Requested||Now-Received<1.);
 }
 
-int32 FACEAutoQuestState::NextStep(const ACEAutoQuest::FQuestSeries& Series) const
+ACEAutoQuest::FSeriesProgress FACEAutoQuestState::SeriesProgress(const ACEAutoQuest::FQuestSeries& Series) const
 {
     // Credit comes from the final reward flag, never access, a prerequisite or a held item.
     const auto& Quests=ACEAutoQuest::Catalog();
+    ACEAutoQuest::FSeriesProgress Result;
     for(int32 I=0;I<Series.Steps.Num();++I)
     {
         const auto* Stamp=Stamps.Find(Quests[Series.Steps[I].Index].Flag);
-        if(!Stamp||Stamp->Count<1)return I;
+        if(Stamp&&Stamp->Count>0)++Result.Completed;
+        else if(Result.Next==INDEX_NONE)Result.Next=I;
     }
-    return INDEX_NONE;
+    return Result;
+}
+
+void FACEAutoQuestState::SuggestSeries()
+{
+    // Late timer replies must never replace a player's choice or start UCM.
+    if(Running||Selected!=INDEX_NONE)return;
+    const auto Groups=ACEAutoQuest::QuestSeries();
+    for(int32 I=0;I<Groups.Num();++I)
+        if(SeriesProgress(Groups[I]).Partial())
+        {
+            Selected=ACEAutoQuest::SeriesSelection(I);
+            SelectedOffer=0;
+            return;
+        }
+}
+
+FString FACEAutoQuestState::ActionLabel() const
+{
+    if(Running)return TEXT("Stop");
+    const auto* Group=ACEAutoQuest::SeriesFor(Selected);
+    return Group&&SeriesProgress(*Group).Partial()?TEXT("Resume"):TEXT("Complete");
 }
 
 FString FACEAutoQuestState::Progress(const ACEAutoQuest::FQuestSeries& Series) const
 {
-    const int32 I=NextStep(Series);
-    if(I==INDEX_NONE)return FString::Printf(TEXT("All %d rewards confirmed."),Series.Steps.Num());
-    const auto& Q=ACEAutoQuest::Catalog()[Series.Steps[I].Index];
-    return FString::Printf(TEXT("%d/%d  •  %s"),I+1,Series.Steps.Num(),*Q.DisplayName());
+    const auto Credit=SeriesProgress(Series);
+    if(Credit.Next==INDEX_NONE)return FString::Printf(TEXT("All %d rewards confirmed."),Series.Steps.Num());
+    const auto& Q=ACEAutoQuest::Catalog()[Series.Steps[Credit.Next].Index];
+    return FString::Printf(TEXT("%d/%d complete\n%s  •  %s"),Credit.Completed,Series.Steps.Num(),
+        Running?TEXT("Current"):TEXT("Next"),*Q.DisplayName());
 }
 
 FString FACEAutoQuestState::Blocked(int32 Index,int32 Level,int64 UnixNow) const
@@ -760,7 +932,7 @@ void FACEAutoQuestState::Observe(const FString& Text,const FString& Sender,int32
     if(Broadcast&&Requested>0&&Now-Requested<30.)
     {
         if(Text.Contains(TEXT("\"myquests\" is not currently enabled"))){Unsupported=true;return;}
-        if(Text==TEXT("Quest list is empty.")){Stamps.Reset();Received=Now;return;}
+        if(Text==TEXT("Quest list is empty.")){RewardsDirty|=!Stamps.IsEmpty();Stamps.Reset();Received=Now;return;}
         if(Text.Contains(TEXT(" solves ("))&&Text.Len()<4096)
         {
             static const FRegexPattern Row(TEXT("^([^ ]+) - ([0-9]+) solves \\(([0-9]+)\\)\".*\" (-?[0-9]+) ([0-9]+)$"));
@@ -769,11 +941,14 @@ void FACEAutoQuestState::Observe(const FString& Text,const FString& Sender,int32
             {
                 Received=Now;
                 const FString Flag=Match.GetCaptureGroup(1).ToLower();
-                static TSet<FString> Relevant;
+                static TSet<FString> Relevant,SeriesRewards;
                 static uint64 Loaded=0;
                 if(Loaded!=PackageRevision())
                 {
                     Loaded=PackageRevision();
+                    SeriesRewards.Reset();
+                    for(const auto& Group:QuestSeries())
+                        for(const auto& Choice:Group.Steps)SeriesRewards.Add(Catalog()[Choice.Index].Flag);
                     TSet<FString> Keys;
                     for(const auto& Q:Catalog()){Keys.Add(Q.Flag);Keys.Add(Q.Counter);Keys.Add(Q.Prerequisite);Keys.Add(Q.PickupFlag());}
                     for(const auto& Site:CollectionSites())Keys.Add(ComponentFlag(Site.Item));
@@ -788,14 +963,42 @@ void FACEAutoQuestState::Observe(const FString& Text,const FString& Sender,int32
                     Relevant=MoveTemp(Keys);
                 }
                 if(Flag.StartsWith(TEXT("fachub"))||Relevant.Contains(Flag))
-                    Stamps.Add(Flag,FStamp{FCString::Atoi(*Match.GetCaptureGroup(2)),FCString::Atoi(*Match.GetCaptureGroup(4)),
-                        FCString::Atoi64(*Match.GetCaptureGroup(3)),FCString::Atoi64(*Match.GetCaptureGroup(5))});
+                {
+                    const FStamp Stamp{FCString::Atoi(*Match.GetCaptureGroup(2)),FCString::Atoi(*Match.GetCaptureGroup(4)),
+                        FCString::Atoi64(*Match.GetCaptureGroup(3)),FCString::Atoi64(*Match.GetCaptureGroup(5))};
+                    // A Warden reward earned on a different client should survive the next offline timer check.
+                    if(SeriesRewards.Contains(Flag))
+                    {
+                        const auto* Old=Stamps.Find(Flag);
+                        if(!Old||Old->Count!=Stamp.Count||Old->Last!=Stamp.Last||Old->Max!=Stamp.Max||Old->Delay!=Stamp.Delay)
+                            RewardsDirty=true;
+                    }
+                    Stamps.Add(Flag,Stamp);
+                }
                 return;
             }
         }
     }
-    if(!Running||Run.Failed||Run.Reward)return;
+    if(!Running||Run.Failed||Run.Reward||Run.PriorHubReward)return;
     const auto& Q=Catalog()[Run.Index];
+    if(Type==ACEChatMessageType::Tell&&Run.Speaker&&!Run.WaitingForPortal)
+    {
+        // The dialogue delegate has verified the speaker GUID. During preparation
+        // the Warden belongs to the follow-up, not to the active subquest.
+        const auto& Hub=Catalog().IsValidIndex(Run.Followup)&&Catalog()[Run.Followup].HubCell?Catalog()[Run.Followup]:Q;
+        const auto* Step=Run.Sequence.Current();
+        const bool Briefing=Run.Phase==EPhase::Hunt&&Run.Sequence.Pending&&Step&&Step->Contact==&Hub.Briefing;
+        const bool Inspection=Run.Phase==EPhase::Confirm&&Run.Sent&&(&Hub==&Q);
+        if(Hub.HubCell&&Sender==Hub.Contact&&(Briefing||Inspection)&&
+            ((!Hub.Refused.IsEmpty()&&Text.StartsWith(Hub.Refused))||
+             (Briefing&&!Hub.PriorReply.IsEmpty()&&Text.StartsWith(Hub.PriorReply))))
+        {
+            Run.PriorHubReward=true;
+            Stamps.Add(Hub.Flag,FStamp{1,1,0,0});
+            RewardsDirty=true;
+            return;
+        }
+    }
     if(Run.WaitingForPortal&&Run.PortalWCID==Timaru::Keeper&&Type==ACEChatMessageType::Tell&&
        Sender==TEXT("Aun Firanauri the Gate Keeper")&&Text.Contains(TEXT("Zhtufu, bahka!")))
     {

@@ -106,6 +106,7 @@ public:
     void CancelPluginJump();
     bool TryFastBuffTap();
     bool IsPluginJumpPending() const {return bPluginJumpQueued || bJumpAirborne;}
+    bool IsLandingMotionActive() const {return !LandingWorldAceVelocity.IsNearlyZero() || LandingRootTrack.IsActive();}
     bool bPluginJumpQueued=false;
     float PluginJumpCharge=0,PluginJumpHeading=0,PluginJumpForward=1,PluginJumpStrafe=0;
     bool bPluginWalkJump=false;
