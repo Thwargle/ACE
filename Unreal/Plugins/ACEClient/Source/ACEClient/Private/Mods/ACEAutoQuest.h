@@ -261,6 +261,9 @@ namespace ACEAutoQuest
         TOptional<int32> LastBlock;
         uint32 Target=0;
         double Until=0;
+        FVector2D LastPosition=FVector2D::ZeroVector;
+        double StationarySince=0;
+        void ObservePosition(double Now,FVector2D Here,double LastAttack,uint32 CloseAttacker);
         void Update(double Now,int32 HP,int32 MaxHP,int32 CloseCount,uint32 CloseAttacker,
             TOptional<int32> BlockSerial,uint32 Blocker);
     };
@@ -319,6 +322,8 @@ namespace ACEAutoQuest
         FVector RetryPosition=FVector::ZeroVector;
         int32 InteriorRetries=0;
         uint32 SightId=0;
+        uint32 SightRoom=0;
+        double SightZ=0;
         FVector2D SightPoint=FVector2D::ZeroVector;
         TMap<uint32,double> DeferredSightings;
         EPhase Phase=EPhase::Meet;
@@ -354,7 +359,7 @@ namespace ACEAutoQuest
         bool WaypointStalled(const FJsonObject* Intent,double Now);
         bool RetryWalk(const FACEPosition& Player,double Now);
         bool RecoverLanding(const FACEPosition& Player,double Now);
-        void Track(uint32 Id,FVector2D At,double Now);
+        void Track(uint32 Id,FVector2D At,double Now,uint32 Room=0,double Z=0);
         bool NextPatrolPoint(bool Blocked,double Now);
         bool RecoverBlockedRoute();
         void LocateHive(const FACEPosition& Position,const TMap<int32,FACEWorldObject>& World,double Now);
@@ -372,6 +377,8 @@ namespace ACEAutoQuest
     int32 NewGateway(const TMap<int32,FACEWorldObject>& Objects,const FRun& Run,FVector2D Here);
     FVector2D WalkPoint(FVector2D Here,FVector2D Goal,const TArray<FVector2D>& Hazards);
     void Configure(const FQuest& Quest,const FRun& Run,FJsonObject& Profile,double Height,bool Engage);
+    bool DefendAtContact(const FQuest& Quest,const FRun& Run,FJsonObject& Snapshot,FJsonObject& Profile,
+        uint32 Attacker,double Age);
 }
 
 struct FACEAutoQuestState
@@ -386,8 +393,15 @@ struct FACEAutoQuestState
     bool Unsupported=false, Running=false, AllowGems=true, AllowRescue=false;
     FString Status;
     ACEAutoQuest::FRun Run;
-    // Verified, session-local spell links for shards omitting the tie qualities.
+    // The two stable portal ties can outlive a login. Never persist the
+    // last-used portal or reuse another character's observations.
     TMap<int32,FVector2D> Links;
+    FString LinkFile;
+    int32 WatchingRecall=0;
+    double WatchUntil=0.;
+    void LoadPortalLinks(const FString& Root);
+    void SavePortalLinks() const;
+    void CheckRecall(double Now);
     ACEAutoQuest::FStone Stones[2]; // sanctuary and linked lifestone
     FString StoneStatus;
     double NextStoneCheck=0;

@@ -1,8 +1,8 @@
 # Facility Hub test checklist
 
-The December 31 Coldeve session confirmed **12 of 22 Warden rewards** across several development builds based on v190. Five quests finished in a single run. Seven needed restarts during fixes and still need a clean run on a character without credit. The session ended in the Mite Maze before the staff pickup. Nine quests remain untried.
+The Coldeve sessions confirmed **22 of 22 Warden rewards** across several development builds based on v190. Ten quests finished in a single run. Twelve resumed from a checkpoint and still need a clean run on a character without credit.
 
-These results cover one selected proof per Warden. Auto Quest 0.2.0 handled quest decisions. The first nine rewards used UCM 0.7.6. The last three used the 0.7.7 script. The client changes require a build from this revision. Updating UCM alone provides the weapon ranking change.
+These results cover one selected proof per Warden. The first nine rewards used UCM 0.7.6. Subsequent rewards used the 0.7.7 script. The last two used the revised Auto Quest 0.2.0 catalog with the Bellig Tower Base entrance. The revised catalog ships as Auto Quest 0.2.1. Use client v191 and UCM 0.7.7 or later to test the full set of fixes.
 
 ## Live runs
 
@@ -20,16 +20,18 @@ These results cover one selected proof per Warden. Auto Quest 0.2.0 handled ques
 | Fledgemaster's Tusk | Ruschk Hunter Leggings (29050) | Resumed | Use the trained weapon, loot the tusk and visit Seneschal Dalmour. |
 | Mace of the Explorer | Mace of the Explorer (8363) | Resumed | Collect both parts, combine after pickup and visit Olivier Rognath. |
 | Mi Krau-Li's Jitte | Mi Krau-Li's Jitte (7770) | One run | Keep the mage casting with melee rewards in the pack. |
-| Branith's Stolen Possessions | Branith's Staff (2031) | Stopped by request | Resume in the Mite Maze and verify pickup and credit. |
-| Frest Greelving's Haunted Mansion | Ornate Nekode (42207) | Pending | |
-| Mountain Sewer | Ancient Arbalest (42210) | Pending | |
-| Acid Axe | Acid Axe (1439) | Pending | |
-| Fiery Weapons | Quarter Staff of Fire (1481) | Pending | |
-| Jacob's Axe | Axe Head Helm (31363) | Pending | |
-| Crown of Bone | Crown of Bone (26004) | Pending | |
-| Dryreach Rescue | Dansha-Ki's Ring (7300) | Pending | |
-| Hammer of Lightning | Hammer of Lightning (1436) | Pending | |
-| Blackmire Lore | Elysa's Wondrous Orb (27116) | Pending | |
+| Branith's Stolen Possessions | Branith's Staff (2031) | Resumed | Resumed in the Mite Maze without the staff. Verified pickup and credit. |
+| Frest Greelving's Haunted Mansion | Ornate Nekode (42207) | One run | Exchange the emerald before returning to the Warden. |
+| Mountain Sewer | Ancient Arbalest (42210) | One run | Jump, open doors and loot the arbalest. |
+| Acid Axe | Acid Axe (1439) | One run | Fetch the axe and return. |
+| Fiery Weapons | Quarter Staff of Fire (1481) | One run | Retrieve the staff from a corpse. |
+| Jacob's Axe | Axe Head Helm (31363) | One run | Exchange the axe for the helm. |
+| Crown of Bone | Crown of Bone (26004) | Resumed | Reacquire the Baron upstairs, defend while stationary and loot the crown. |
+| Dryreach Rescue | Dansha-Ki's Ring (7300) | Resumed | Talk through the bars, kill the guard, unlock the tower, collect the belongings upstairs and return to the cell. |
+| Hammer of Lightning | Hammer of Lightning (1436) | Resumed | Use Bellig Tower Base, climb 78 m to the Revenant, loot and close the corpse before returning. |
+| Blackmire Lore | Elysa's Wondrous Orb (27116) | Resumed | Loot Smelly Hide, recall to Town Network, enter Arwic, cross the wall from the corner tower and climb to Translator Aun Laokhe. |
+
+Blackmire Lore used Primary Portal Recall with a Town Network Portal Gem in inventory after a client restart. The return to the Warden used the reusable Facility Hub Portal Gem. The quest resumed in Arwic with Smelly Hide in the pack after the tower path was fixed. Dryreach's interrupted dialogue and gem choice were also checked separately with regression tests. The one-time reward prevents repeating that quest on the same character.
 
 ## Reproduce and report
 
@@ -44,7 +46,7 @@ Run these groups in the editor's Automation window. For command-line runs, suppl
 
 | Group | Coverage |
 | --- | --- |
-| `ACE.Plugins.AutoQuest` | Sequences, eligibility, route planning, shop exit, Trothyr jumps and UCM combat policy |
+| `ACE.Plugins.AutoQuest` | Sequences, eligibility, portal ties, route planning, shop exit, Trothyr jumps, Bellig and Arwic climbs, prison contact and UCM combat policy |
 | `ACE.Plugins.RouteAndTellRequests` | Interaction distance, switch identity, door confirmation and busy combine handling |
 | `ACE.RetailParity.PortalDrops` | Indoor arrival at the key shop |
 | `ACE.Plugins.Catalog` | Official legacy Auto Quest upgrade and package handling |

@@ -96,6 +96,9 @@ struct FGrid
     int SampleLimit=MaxSamples;
     TMap<FIntPoint,int> Columns;
     TArray<FNode> Nodes;
+    struct FBarrier { FVector2D A,B; double Low,High,R; };
+    TArray<FBarrier> Barriers;
+    bool CheckOpenings=false;
     bool Valid=true;
     static constexpr int DX[]={1,0,-1,0,1,-1,-1,1},DY[]={0,1,0,-1,1,1,-1,-1};
 
@@ -131,6 +134,7 @@ struct FGrid
     void Obstacle(FVector2D A,FVector2D B,double Low,double High,double Padding=0.)
     {
         const double R=Radius+Padding;
+        if(CheckOpenings)Barriers.Add({A,B,Low,High,R});
         FBox2D Box(A,A);Box+=B;
         Scan(Box.ExpandBy(R),[&](FIntPoint XY,FVector2D P)
         {
@@ -279,7 +283,12 @@ struct FGrid
                     {
                         const auto& Low=S.P.Z<T.P.Z?S:T;
                         const auto& High=S.P.Z<T.P.Z?T:S;
-                        const double Uphill=FVector2D(Low.Grade)|FVector2D(High.P-Low.P);
+                        const FVector2D Direction(High.P-Low.P);
+                        // A ramp can begin between the last flat sample and
+                        // the first inclined one. Test the riser at its foot.
+                        double Uphill=FVector2D(Low.Grade)|Direction;
+                        if(!High.Terrain&&Low.Grade.IsNearlyZero())
+                            Uphill=FMath::Max(Uphill,FVector2D(High.Grade)|Direction);
                         if(Uphill<=0.||High.P.Z-Low.P.Z>Step+Uphill+.001)continue;
                     }
                     // A narrow entrance connector can fall between samples.
@@ -317,7 +326,50 @@ struct FGrid
         }
     }
 
-    bool Solve(FVector From,FVector2D To,uint32 Goal,TArray<FVector>& Path,TOptional<double> TargetZ={},bool Overland=false)
+    // A narrow angled doorway can leave a single sample with zero cardinal
+    // links. Require a straight passage through it, at the same elevation,
+    // with actual clearance along both halves. Never cut a corner at a bend.
+    bool ThroughOpening(const FNode& S,const FNode& T,int D) const
+    {
+        if(!CheckOpenings||S.Cell!=T.Cell||FMath::Abs(S.P.Z-T.P.Z)>.15)return false;
+        auto Isolated=[](const FNode& N)
+        {return N.Links[0]<0&&N.Links[1]<0&&N.Links[2]<0&&N.Links[3]<0;};
+        const bool FromCentre=Isolated(S);
+        if(!FromCentre&&!Isolated(T))return false;
+        const auto& Centre=FromCentre?S:T;
+        const auto& End=FromCentre?T:S;
+        const int Opposite=4+(D-4+2)%4;
+        const int Other=Centre.Links[FromCentre?Opposite:D];
+        if(Other<0||Nodes[Other].Cell!=End.Cell||FMath::Abs(Nodes[Other].P.Z-Centre.P.Z)>.15)return false;
+        // The side samples must be solid floor obstructed by the doorway.
+        // Missing support or a drop either side is not a diagonal passage.
+        const FIntPoint XY(FMath::RoundToInt(Centre.P.X/Pitch),FMath::RoundToInt(Centre.P.Y/Pitch));
+        for(int Side=0;Side<4;++Side)
+        {
+            const auto* Column=Columns.Find(XY+FIntPoint(DX[Side],DY[Side]));
+            bool Supported=false;
+            for(int I=Column?*Column:INDEX_NONE;I>=0;I=Nodes[I].Next)
+                if(Nodes[I].Cell==Centre.Cell&&Nodes[I].Blocked&&FMath::Abs(Nodes[I].P.Z-Centre.P.Z)<=Step)
+                {Supported=true;break;}
+            if(!Supported)return false;
+        }
+        const FVector A(FVector2D(End.P),0),B(FVector2D(Nodes[Other].P),0);
+        const double Low=FMath::Min3(End.P.Z,Centre.P.Z,Nodes[Other].P.Z)+Step;
+        const double High=FMath::Max3(End.P.Z,Centre.P.Z,Nodes[Other].P.Z)+Height;
+        for(const auto& Wall:Barriers)
+        {
+            if(Wall.High<=Low||Wall.Low>=High)continue;
+            const double Range=Wall.R+Pitch;
+            if(FMath::Min(Wall.A.X,Wall.B.X)>Centre.P.X+Range||FMath::Max(Wall.A.X,Wall.B.X)<Centre.P.X-Range||
+               FMath::Min(Wall.A.Y,Wall.B.Y)>Centre.P.Y+Range||FMath::Max(Wall.A.Y,Wall.B.Y)<Centre.P.Y-Range)continue;
+            FVector X,Y;
+            FMath::SegmentDistToSegmentSafe(A,B,FVector(Wall.A,0),FVector(Wall.B,0),X,Y);
+            if(FVector::DistSquared(X,Y)<=FMath::Square(Wall.R))return false;
+        }
+        return true;
+    }
+
+    bool Solve(FVector From,FVector2D To,uint32 Goal,TArray<FVector>& Path,TOptional<double> TargetZ={},bool Overland=false,const FACEDatEnvCell* Contact=nullptr)
     {
         int Start=INDEX_NONE,End=INDEX_NONE;
         // A character pushed into the lip of a cliff may be standing on the
@@ -356,7 +408,7 @@ struct FGrid
             for(int D=0;D<8;++D)
             {
                 const int J=S.Links[D];if(J<0)continue;
-                if(D>=4&&(S.Links[D-4]<0||S.Links[(D-3)%4]<0))continue;
+                if(D>=4&&(S.Links[D-4]<0||S.Links[(D-3)%4]<0)&&!ThroughOpening(S,Nodes[J],D))continue;
                 auto& T=Nodes[J];
                 const double Cost=S.Cost+FVector::Distance(S.P,T.P)*(1.+4./(T.Clearance*T.Clearance));
                 if(Cost>=T.Cost)continue;
@@ -375,6 +427,23 @@ struct FGrid
                 if(S.Cell!=Goal||S.Cost==MAX_dbl||(TargetZ&&FMath::Abs(S.P.Z-TargetZ.GetValue())>=1.5))continue;
                 const double D=FVector2D::DistSquared(FVector2D(S.P),To);
                 if(D<Far){Far=D;End=I;}
+            }
+            // A prisoner can speak through bars in a room opening. Only for
+            // an NPC, allow a reachable sample on the other side of that
+            // opening, within talking distance and on the same floor.
+            if(End==INDEX_NONE&&Contact&&TargetZ)
+            {
+                Far=4.;
+                for(int I=0;I<Nodes.Num();++I)
+                {
+                    const auto& S=Nodes[I];
+                    if(S.Cost==MAX_dbl||FMath::Abs(S.P.Z-*TargetZ)>.8)continue;
+                    const double D=FVector2D::DistSquared(FVector2D(S.P),To);
+                    if(D>=Far)continue;
+                    if(Contact->CellPortals.ContainsByPredicate([&](const auto& Door)
+                        {return !Door.IsOutsidePortal()&&Door.OtherCellId==uint16(S.Cell);}))
+                    {Far=D;End=I;}
+                }
             }
             if(End==INDEX_NONE)return false;
         }
@@ -511,7 +580,7 @@ struct FRoomReader
     }
 };
 
-bool Find(UACEDatSubsystem* Dat,uint32 Start,FVector From,uint32 Goal,FVector2D To,TArray<FVector>& Path,bool AllowDescent)
+bool Find(UACEDatSubsystem* Dat,uint32 Start,FVector From,uint32 Goal,FVector2D To,TArray<FVector>& Path,bool AllowDescent,TOptional<double> ContactZ)
 {
     Path.Reset();
     if(!Dat||!Dat->IsCellReady()||!Dat->GetPortalDat()||uint16(Start)<256||uint16(Goal)<256||
@@ -571,7 +640,7 @@ bool Find(UACEDatSubsystem* Dat,uint32 Start,FVector From,uint32 Goal,FVector2D 
         Grid.Link(Rooms,AllowDescent);
         if(AllowDescent)Grid.LinkLandings(Rooms);
         Grid.LinkJumps(Block>>16);
-        return Grid.Solve(From,To,Goal,Path);
+        return Grid.Solve(From,To,Goal,Path,ContactZ,false,ContactZ?Rooms.Find(Goal):nullptr);
     };
     if(Search())return true;
     // The shortest cell chain can lead straight across an open atrium.
@@ -698,7 +767,7 @@ static FVector2D TerrainAim(UACEDatSubsystem* Dat,uint32 Cell,FVector2D From,FVe
     return At(Best);
 }
 
-bool Approach(UACEDatSubsystem* Dat,uint32 Cell,FVector From,FVector2D To,TOptional<double> TargetZ,TArray<FVector>& Path,bool Overland,bool* Loading,TOptional<FVector2D> Objective,uint32 TargetCell,const FPortals& Portals)
+bool Approach(UACEDatSubsystem* Dat,uint32 Cell,FVector From,FVector2D To,TOptional<double> TargetZ,TArray<FVector>& Path,bool Overland,bool* Loading,TOptional<FVector2D> Objective,uint32 TargetCell,const FPortals& Portals,bool Talk)
 {
     if(Loading)*Loading=false;
     Path.Reset();
@@ -716,9 +785,15 @@ bool Approach(UACEDatSubsystem* Dat,uint32 Cell,FVector From,FVector2D To,TOptio
     if(Overland)To=TerrainAim(Dat,Cell,FVector2D(From),To,Objective);
     FBox2D Region(ForceInit);Region+=FVector2D(From);Region+=To;
     // The only exit can be behind the character on the far side of a building.
-    Region=Region.ExpandBy(Overland||uint16(Cell)>=256?24.:12.);
+    // A tower can be entered from another tower via the wall walk. Include
+    // the adjacent building while respecting the local grid's 128 m bound.
+    const bool MultiLevel=!Overland&&Talk&&TargetZ&&FMath::Abs(From.Z-*TargetZ)>Height;
+    const double SearchMargin=MultiLevel?FMath::Min(32.,(128.-Region.GetSize().GetMax())*.5):
+        (Overland||uint16(Cell)>=256?24.:12.);
+    Region=Region.ExpandBy(SearchMargin);
     const uint32 Block=Cell&0xffff0000u;
     FGrid Grid;
+    Grid.CheckOpenings=MultiLevel;
     FRoomReader Reader(Dat);
     // Place samples in the starting block's frame even if a short approach
     // crosses a landblock seam. Terrain and housing share physical edges.
@@ -879,7 +954,7 @@ bool Approach(UACEDatSubsystem* Dat,uint32 Cell,FVector From,FVector2D To,TOptio
         (int((Interior>>16)&255)-int((Block>>16)&255))*192.,0.);
     auto Inside=[&](uint32 Start,FVector P,TArray<FVector>& Tail)
     {
-        if(!Find(Dat,Start,P-Offset,TargetCell,To-FVector2D(Offset),Tail))return false;
+        if(!Find(Dat,Start,P-Offset,TargetCell,To-FVector2D(Offset),Tail,false,Talk?TargetZ:TOptional<double>()))return false;
         for(auto& StepPoint:Tail)StepPoint+=Offset;
         return FMath::Abs((Tail.IsEmpty()?P:Tail.Last()).Z-TargetZ.GetValue())<1.5;
     };

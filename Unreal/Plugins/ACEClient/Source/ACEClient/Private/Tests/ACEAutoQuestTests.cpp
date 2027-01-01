@@ -5,6 +5,7 @@
 #include "Mods/ACEAutoCraft.h"
 #include "Mods/ACEDungeonPath.h"
 #include "ACEDatSubsystem.h"
+#include "Dat/ACELandblockMeshBuilder.h"
 #include "Engine/GameInstance.h"
 #include "Misc/CommandLine.h"
 #include "Mods/ACEPluginVM.h"
@@ -649,6 +650,44 @@ bool FACEAutoQuestCatalogTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEQuestContactDefenseTest,"ACE.Plugins.AutoQuest.ContactDefense",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEQuestContactDefenseTest::RunTest(const FString&)
+{
+    using namespace ACEAutoQuest;
+    FRun Run;
+    Run.Change(EPhase::Hunt,10.);
+    Run.Walk=FVector2D(73.711,-8.977);
+    Run.Sequence.Pending=11.;
+    Run.Sequence.SourceGuid=123;
+    FJsonObject Profile,Snapshot;
+    auto Attacker=MakeShared<FJsonObject>();
+    constexpr uint32 Id=0x81003409;
+    Attacker->SetNumberField(TEXT("id"),Id);
+    Attacker->SetNumberField(TEXT("distance"),1.7);
+    auto Bystander=MakeShared<FJsonObject>();
+    Bystander->SetNumberField(TEXT("id"),99);
+    Bystander->SetNumberField(TEXT("distance"),1.);
+    Snapshot.SetArrayField(TEXT("targets"),{MakeShared<FJsonValueObject>(Bystander),MakeShared<FJsonValueObject>(Attacker)});
+    const FQuest Q{};
+    TestFalse(TEXT("Stale hit"),DefendAtContact(Q,Run,Snapshot,Profile,Id,4.));
+    Attacker->SetBoolField(TEXT("line_of_sight"),false);
+    TestFalse(TEXT("Behind bars"),DefendAtContact(Q,Run,Snapshot,Profile,Id,.5));
+    Attacker->SetBoolField(TEXT("line_of_sight"),true);
+    Attacker->SetNumberField(TEXT("distance"),7.);
+    TestFalse(TEXT("Do not chase"),DefendAtContact(Q,Run,Snapshot,Profile,Id,.5));
+    Attacker->SetNumberField(TEXT("distance"),1.7);
+    TestTrue(TEXT("Respond to the recent attacker while awaiting dialogue"),DefendAtContact(Q,Run,Snapshot,Profile,Id,.5));
+    const auto& Rows=Snapshot.GetArrayField(TEXT("targets"));
+    TestTrue(TEXT("Only the attacker"),Rows.Num()==1&&Rows[0]->AsObject()==Attacker);
+    TestTrue(TEXT("Hold position without overriding receipt"),Profile.GetArrayField(TEXT("route")).IsEmpty()&&
+        !Profile.GetBoolField(TEXT("navigation"))&&!Profile.GetBoolField(TEXT("approach"))&&
+        Run.Walk.IsSet()&&Run.Sequence.Pending==11.&&Run.Sequence.SourceGuid==123);
+    Attacker->SetNumberField(TEXT("health_fraction"),0.);
+    TestFalse(TEXT("Release on death"),DefendAtContact(Q,Run,Snapshot,Profile,Id,1.));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEAutoQuestDefenseTest,"ACE.Plugins.AutoQuest.OutdoorDefense",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FACEAutoQuestDefenseTest::RunTest(const FString&)
@@ -677,6 +716,13 @@ bool FACEAutoQuestDefenseTest::RunTest(const FString&)
     D.Update(26.,100,100,1,8,1,9);
     D.Update(27.,60,60,1,8,1,9);
     TestEqual(TEXT("Loss of a max-health buff is not an attack"),D.Target,0u);
+    D.ObservePosition(30.,{0,0},30.,7);
+    D.ObservePosition(33.,{.02,0},32.,7);
+    TestEqual(TEXT("Walk past evaded attacks"),D.Target,0u);
+    D.ObservePosition(36.,{.02,0},32.,7);
+    TestEqual(TEXT("No stale retaliation after stopping"),D.Target,0u);
+    D.ObservePosition(36.5,{.02,0},36.,7);
+    TestEqual(TEXT("Defend against the nearby attacker while stationary at full health"),D.Target,7u);
     return true;
 }
 
@@ -909,6 +955,127 @@ bool FACEAutoQuestShopExitTest::RunTest(const FString&)
         ACEDungeonPath::Approach(Dat,Shop.CellId,Shop.Location,
             Start+(ACEAutoQuest::WalkPoint(Here,Goal,{})-Here)*240.,{},Path,true,nullptr,
             Start+(Goal-Here)*240.)&&!Path.IsEmpty()&&FVector::Dist2D(Shop.Location,Path.Last())>8.);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEQuestArwicTest,"ACE.Plugins.AutoQuest.Arwic",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEQuestArwicTest::RunTest(const FString&)
+{
+    FString Directory=TEXT("C:/Turbine/Asheron's Call");
+    FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
+    if(!FPaths::FileExists(Directory/TEXT("client_cell_1.dat")))return true;
+    auto* Dat=NewObject<UACEDatSubsystem>(NewObject<UGameInstance>());
+    if(!TestTrue(TEXT("Read Arwic geometry"),Dat->LoadDatDirectory(Directory)))return false;
+    Dat->GetOrBuildLandblockMesh(0xc6a90000);
+    Dat->GetOrBuildLandblockMesh(0xc6a80000);
+    const FVector Start(46.805,4.219,42.006);
+    const FVector2D Goal(92.5098,61.0224);
+    TArray<FVector> Path;
+    if(!TestTrue(TEXT("Reach the translator from the Arwic portal drop"),
+        ACEDungeonPath::Approach(Dat,0xc6a90009,Start,Goal,71.281,Path,false,nullptr,Goal,0xc6a9001b,{},true)))return false;
+    TestTrue(TEXT("Enter the corner tower through its diagonal opening"),
+        Path.ContainsByPredicate([](FVector P){return FVector::Dist(P,FVector(23.,23.,42.084))<1.;}));
+    TestTrue(TEXT("Reach the translator's floor, not the courtyard below"),
+        !Path.IsEmpty()&&FMath::Abs(Path.Last().Z-71.281)<.5&&FVector2D::Distance(FVector2D(Path.Last()),Goal)<1.);
+    ACEDungeonPath::FPortals Avoid;
+    Avoid.Obstacles.Add({1,FVector(23,23,42),1.5,3.});
+    if(ACEDungeonPath::Approach(Dat,0xc6a90009,Start,Goal,71.281,Path,false,nullptr,Goal,0xc6a9001b,Avoid,true))
+    {
+        FVector From=Start;
+        for(const FVector& P:Path)
+        {
+            TestFalse(TEXT("A portal in the doorway still blocks the approach"),Avoid.Blocks(From,P));
+            From=P;
+        }
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEQuestBelligTest,"ACE.Plugins.AutoQuest.BelligBase",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEQuestBelligTest::RunTest(const FString&)
+{
+    const auto* Site=ACEAutoQuest::CollectionSite(1436);
+    if(!TestNotNull(TEXT("Hammer of Lightning source"),Site))return false;
+    TestTrue(TEXT("Use the lower entrance from the Facility Hub approach"),
+        Site->Portal==373&&Site->EntryCell==0x01d40115&&Site->Arrival.Equals(FVector(40,-30,0),.01));
+    FString Directory=TEXT("C:/Turbine/Asheron's Call");
+    FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
+    if(!FPaths::FileExists(Directory/TEXT("client_cell_1.dat")))return true;
+    auto* Dat=NewObject<UACEDatSubsystem>(NewObject<UGameInstance>());
+    if(!TestTrue(TEXT("Read tower geometry"),Dat->LoadDatDirectory(Directory)))return false;
+    Dat->GetOrBuildLandblockMesh(0x93950000);
+    TArray<FVector> Path;
+    for(const auto& Start:{FVector(69.954,98.338,119.745),FVector(66.2731,104.073,113.)})
+    {
+        float Height=0;
+        const auto* Terrain=Dat->FindLandblockMesh(0x93950000);
+        if(!Terrain||!FACELandblockMeshBuilder::SampleHeightAc(*Terrain,Start.X,Start.Y,Height))return false;
+        TestTrue(TEXT("Walk to the base below the cliff"),ACEDungeonPath::Approach(Dat,0x93950015,
+            FVector(Start.X,Start.Y,Height),{82.5,137},106.9,Path));
+    }
+    TestTrue(TEXT("Climb from Bellig Tower Base to the hammer carrier"),
+        ACEDungeonPath::Find(Dat,Site->EntryCell,Site->Arrival,Site->Cell,FVector2D(Site->Point),Path,true)&&
+        !Path.IsEmpty()&&FMath::Abs(Path.Last().Z-Site->Point.Z)<1.);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEQuestRescueTest,"ACE.Plugins.AutoQuest.PrisonApproach",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEQuestRescueTest::RunTest(const FString&)
+{
+    FString Directory=TEXT("C:/Turbine/Asheron's Call");
+    FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
+    if(!FPaths::FileExists(Directory/TEXT("client_cell_1.dat")))return true;
+    auto* Dat=NewObject<UACEDatSubsystem>(NewObject<UGameInstance>());
+    if(!TestTrue(TEXT("Read prison terrain"),Dat->LoadDatDirectory(Directory)))return false;
+    for(uint32 X=0xda;X<=0xdc;++X)for(uint32 Y=0x73;Y<=0x75;++Y)
+        if(!TestNotNull(TEXT("Prison area"),Dat->GetOrBuildLandblockMesh((X<<24)|(Y<<16))))return false;
+    TestTrue(TEXT("Prison is part of the surface building"),Dat->IsBuildingInteriorEnvCell(0xdb74010a,100.f));
+    TArray<FVector> Path;
+    const FVector2D To(110.655,41.6003);
+    for(const auto Start:{FVector(92.134,90.587,18.006),FVector(97.1879,41.8587,16.0048)})
+    {
+        const bool Found=ACEDungeonPath::Approach(Dat,Start.Z<17?0xdb740104:0xdb74001c,
+            Start,To,12.005,Path,false,nullptr,To,0xdb74010a,{},true);
+        TestTrue(TEXT("Descend to talking distance on the outside of the bars"),Found&&!Path.IsEmpty()&&
+            FMath::Abs(Path.Last().Z-12.)<.8&&FVector2D::Distance(FVector2D(Path.Last()),To)<2.&&Path.Last().X<=109.1);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FACEQuestCastleTest,"ACE.Plugins.AutoQuest.CastleApproach",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FACEQuestCastleTest::RunTest(const FString&)
+{
+    FString Directory=TEXT("C:/Turbine/Asheron's Call");
+    FParse::Value(FCommandLine::Get(),TEXT("RetailDatDir="),Directory);
+    if(!FPaths::FileExists(Directory/TEXT("client_cell_1.dat")))return true;
+    auto* Dat=NewObject<UACEDatSubsystem>(NewObject<UGameInstance>());
+    if(!TestTrue(TEXT("Read castle terrain"),Dat->LoadDatDirectory(Directory)))return false;
+    for(uint32 X=0xde;X<=0xe0;++X)for(uint32 Y=0x5f;Y<=0x62;++Y)
+        if(!TestNotNull(TEXT("Castle area"),Dat->GetOrBuildLandblockMesh((X<<24)|(Y<<16))))return false;
+    TestTrue(TEXT("Castle upper floor is a building"),Dat->IsBuildingInteriorEnvCell(0xdf610120,100.f));
+    for(const auto Start:{FVector(92.184,188.997,18.006),FVector(71.183,152.756,16.741)})
+    {
+        TArray<FVector> Path;
+        const FVector2D To(93.6198,192.+18.062);
+        const bool Found=ACEDungeonPath::Approach(Dat,Start.X>90?0xdf600020:0xdf600017,
+            Start,To,28.5125,Path,false,nullptr,To,0xdf610120);
+        TestTrue(TEXT("Join the courtyard to the Baron's upper floor across the landblock seam"),
+            Found&&!Path.IsEmpty()&&FMath::Abs(Path.Last().Z-28.5125)<1.5);
+        TestTrue(TEXT("Path reaches the stair landing before the target"),
+            Path.ContainsByPredicate([](const FVector& P){return P.Z>20.&&P.Z<27.9;}));
+    }
+    ACEAutoQuest::FRun Run;
+    Run.Change(ACEAutoQuest::EPhase::Hunt,1.);
+    Run.Track(7,{76.84,-24.275},2.,0xdf610120,28.5125);
+    const int32 Revision=Run.Revision;
+    Run.Track(7,{76.84,-24.275},3.,0xdf610120,28.5125);
+    TestEqual(TEXT("A stationary sighting preserves stair progress"),Run.Revision,Revision);
+    Run.Track(7,{76.84,-24.275},4.,0xdf610110,18.);
+    TestTrue(TEXT("Replan for a different floor at the same coordinates"),Run.Revision>Revision);
     return true;
 }
 
@@ -1315,6 +1482,49 @@ bool FACEAutoQuestTravelTest::RunTest(const FString&)
     };
     auto Path=Plan(Caul,Goal,Run,275,ChoicesHere);
     TestTrue(TEXT("Direct spell wins"),Path.Num()==2&&Run.Travel.Key==48);
+    {
+        FACEAutoQuestState Known;
+        Known.Server=TEXT("TestShard");
+        Known.Player=42;
+        const auto Root=FPaths::ProjectSavedDir()/TEXT("Automation")/FGuid::NewGuid().ToString();
+        Known.LoadPortalLinks(Root);
+        const auto TownRecall=Map(7,60,-70);
+        Known.Links.Add(48,TownRecall);
+        Known.Links.Add(2645,Goal);
+        Known.SavePortalLinks();
+        FACEAutoQuestState Login;
+        Login.Server=Known.Server;Login.Player=Known.Player;
+        Login.LoadPortalLinks(Root);
+        TestTrue(TEXT("Town Network tie survives login but the last-used portal does not"),
+            Login.Links.Num()==1&&Login.Links.FindRef(48).Equals(TownRecall,1.e-7));
+        auto Travel=ChoicesHere;
+        Travel[2].Exit=Login.Links.FindRef(48);
+        Plan(Caul,Goal,Run,275,Travel);
+        TestEqual(TEXT("Recall to Town Network before using an equivalent gem"),Run.Travel.Key,48);
+        FRun Dryreach;
+        Dryreach.Access.Add(TEXT("fachubdryreachportal_flag"));
+        Dryreach.Tried.Add(49563);
+        Plan(Map(0xdb77,81.108,105.369),FVector2D(73.711,-8.977),Dryreach,275,Travel);
+        TestEqual(TEXT("Return from the Dryreach tower via the remembered primary tie"),Dryreach.Travel.Key,48);
+        Dryreach.Tried.Add(48);
+        Plan(Map(0xdb77,81.108,105.369),FVector2D(73.711,-8.977),Dryreach,275,Travel);
+        TestEqual(TEXT("A failed recall still permits a Town Network gem"),Dryreach.Travel.Key,43020);
+        FACEAutoQuestState Other;
+        Other.Server=Known.Server;Other.Player=43;
+        Other.LoadPortalLinks(Root);
+        TestTrue(TEXT("No transfer across characters"),Other.Links.IsEmpty());
+        Other={};Other.Server=TEXT("AnotherShard");Other.Player=Known.Player;
+        Other.LoadPortalLinks(Root);
+        TestTrue(TEXT("No transfer across servers"),Other.Links.IsEmpty());
+        Login.ObserveLinkCast(47,1,100.);
+        FACEAutoQuestState Retied;
+        Retied.Server=Known.Server;Retied.Player=Known.Player;
+        Retied.LoadPortalLinks(Root);
+        TestTrue(TEXT("A new tie invalidates the old landing"),Retied.Links.IsEmpty());
+        IFileManager::Get().Delete(*Known.LinkFile);
+        IFileManager::Get().DeleteDirectory(*(Root/TEXT("AutoQuest")));
+        IFileManager::Get().DeleteDirectory(*Root);
+    }
     Run.Tried.Add(48);
     Path=Plan(Caul,Goal,Run,275,ChoicesHere);
     TestTrue(TEXT("Network gem reaches Silyun"),Path.Num()==3&&Run.Travel.Key==43020&&Path[1].Name==TEXT("Portal to Silyun"));

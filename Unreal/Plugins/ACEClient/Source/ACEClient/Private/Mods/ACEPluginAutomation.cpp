@@ -2257,9 +2257,10 @@ void UACEPluginSubsystem::ForgetTargetEffects(int32 Target)
 
 void UACEPluginSubsystem::ObserveTargetSpellCast(int32 Spell,int32 Target)
 {
-    // A manual tie may precede opening the quest panel.
+    // A manual tie or recall may precede opening the quest panel.
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
-    if(Spell==47||Spell==2644||Spell==2646)
+    const bool Recall=Spell==48||Spell==2647;
+    if(Spell==47||Spell==2644||Spell==2646||Recall)
     {
         UpdateCompanionChatContext();
         if(!AutoQuest)AutoQuest=MakeShared<FACEAutoQuestState>();
@@ -2268,6 +2269,9 @@ void UACEPluginSubsystem::ObserveTargetSpellCast(int32 Spell,int32 Target)
         {
             *AutoQuest={};AutoQuest->Session=C->GetSession();AutoQuest->Player=C->GetPlayerGuid();AutoQuest->Server=C->GetServerName();
         }
+        AutoQuest->LoadPortalLinks(UserDirectory());
+        AutoQuest->WatchingRecall=Recall&&(!Target||Target==C->GetPlayerGuid())?Spell:0;
+        AutoQuest->WatchUntil=FPlatformTime::Seconds()+12.;
     }
     if(AutoQuest&&(AutoQuest->PendingLink||Spell==47||Spell==2644||Spell==2646))
         AutoQuest->ObserveLinkCast(Spell,Target,FPlatformTime::Seconds());

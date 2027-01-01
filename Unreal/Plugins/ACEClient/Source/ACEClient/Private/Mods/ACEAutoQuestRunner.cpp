@@ -122,7 +122,7 @@ void FRun::LocateHive(const FACEPosition& Position,const TMap<int32,FACEWorldObj
     Seq.Steps.Swap(Seq.Cursor,Pick);
     Seq.HivePortal=Portal;
     Seq.Objective={};Seq.Destination={};
-    Patrolling=false;Patrol=0;SightId=0;Searched.Reset();Defense={};
+    Patrolling=false;Patrol=0;SightId=SightRoom=0;Searched.Reset();Defense={};
     Change(EPhase::Hunt,Now);
     if(Portal)
     {
@@ -516,10 +516,14 @@ void UACEPluginSubsystem::RefreshAutoQuestTimers()
     auto& A=*AutoQuest;
     const auto Panel=Find(TEXT("autoquest"));
     if(!Panel||!Panel->Enabled||A.Running||!C||C->GetSessionState()!=EACESessionState::InWorld||!C->GetPlayerGuid())return;
+    // The panel can request timers before the first companion tick. Finish
+    // changing characters before restoring this character's observed ties.
+    UpdateCompanionChatContext();
     if(A.Session.Pin()!=C->GetSession()||A.Player!=C->GetPlayerGuid()||A.Server!=C->GetServerName())
     {
         A={};A.Session=C->GetSession();A.Player=C->GetPlayerGuid();A.Server=C->GetServerName();
     }
+    A.LoadPortalLinks(UserDirectory());
     if(!A.Requested)ACEAutoQuest::LoadRewards(ACEAutoQuest::CachePath(UserDirectory(),A),A);
     const double Now=FPlatformTime::Seconds();
     if(A.Requested&&Now-A.Requested<10.)return;
@@ -715,6 +719,7 @@ void UACEPluginSubsystem::BeginAutoQuest(int32 Index)
     A.Status=AutoQuestRestriction(Index);
     if(!A.Status.IsEmpty())return;
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
+    A.LoadPortalLinks(UserDirectory());
     const auto Choice=ResolveChoice(C,Index,A.SelectedOffer);
     A.Selected=Index;A.Run={};A.Run.Index=Choice.Index;A.Run.Offer=Choice.Offer;
     const auto& Selected=Catalog()[Choice.Index];
@@ -880,6 +885,15 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     {
         MovementOwner.Empty();MoveExpires=0;FaceHeading.Reset();
         Intent=MakeShared<FJsonObject>();return true;
+    };
+    auto DefendHere=[&]()
+    {
+        const uint32 Attacker=Session->GetLastAttackerGuid();
+        if(!DefendAtContact(Q,Run,*SnapshotData,*Profile,Attacker,Now-Session->GetLastAttackerTimeSeconds()))return false;
+        MovementOwner.Empty();MoveExpires=0;FaceHeading.Reset();
+        if(!A.Status.EndsWith(TEXT(" • Defending")))A.Status+=TEXT(" • Defending");
+        Intent.Reset(); // Let UCM act on the restricted snapshot.
+        return true;
     };
     auto RecordPickup=[&](uint32 Item)
     {
@@ -1166,6 +1180,11 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
                 }
             }
             if(Now-Seq.Pending>30.)return Halt(A.Status+TEXT(" • Missing server confirmation. No duplicate action sent."));
+            if(Kind==ETask::Visit||Kind==ETask::Exchange)
+            {
+                A.Status+=TEXT(" • Waiting for NPC reply");
+                if(DefendHere())return true;
+            }
             return Hold();
         }
         if(Kind==ETask::Combine)
@@ -1300,6 +1319,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     {
         if(Now-Run.Sent>25)return Halt(TEXT("Turn-in unconfirmed. Check inventory and NPC dialogue before retrying."));
         A.Status=TEXT("Waiting for reward confirmation from ")+Q.Contact;
+        if(DefendHere())return true;
         Intent=MakeShared<FJsonObject>();return true;
     }
     if(!Seq.FinishedWeapon)
@@ -1425,7 +1445,11 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             Run.Change(Run.Phase,Now);
         }
         else if(Now-Run.Sent>(Run.Travel.Kind==ETravel::Lifestone?30.:20.))return SkipPortal();
-        else {Intent=MakeShared<FJsonObject>();return true;}
+        else
+        {
+            if(Now-Run.Sent>3.&&DefendHere())return true;
+            Intent=MakeShared<FJsonObject>();return true;
+        }
     }
     Run.Teleport=C->GetTeleportSeq();
     if(InsideSite&&Run.Plan.IsEmpty()&&Position.Location.Z>Site->Arrival.Z+1.&&
@@ -1516,13 +1540,15 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         Run.Sent=0;
     }
     const bool LeaveTimaru=Hunt&&Run.Fetishes&&(!Task||FindHive)&&Timaru::OnPlateau(Position);
-    const bool Searching=Hunt&&(!Task||FindHive)&&!Q.Targets.IsEmpty()&&Outdoor(Position)&&!LeaveTimaru;
+    const bool Searching=Hunt&&(!Task||FindHive)&&!Q.Targets.IsEmpty()&&!LeaveTimaru&&
+        (Outdoor(Position)||Building(Position.CellId));
     if(Searching)Run.EnterPatrol(Here,Now);
     const uint32 Attacker=Searching&&Now-Session->GetLastAttackerTimeSeconds()<=4.
         ?uint32(Session->GetLastAttackerGuid()):0;
     TArray<FVector2D> Hazards;
     TOptional<FVector2D> Enemy;
-    uint32 Sighting=0;
+    uint32 Sighting=0,SightingRoom=0;
+    double SightingZ=0;
     FVector2D SightLocation=FVector2D::ZeroVector;
     double SightDistance=MAX_dbl;
     for(auto It=Run.DeferredSightings.CreateIterator();It;++It)
@@ -1564,9 +1590,18 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             // Investigate a live outdoor sighting using the same terrain
             // planner as the patrol. Never grant combat through a ridge.
             const uint32 Id=uint32(Obj->GetNumberField(TEXT("id")));
-            if(uint16(Cell)>0&&uint16(Cell)<=64&&Distance<=240.&&Distance<SightDistance&&
-                !Run.DeferredSightings.Contains(Id))
-            {Sighting=Id;SightLocation=At;SightDistance=Distance;}
+            if(Distance<=240.&&Distance<SightDistance&&!Run.DeferredSightings.Contains(Id))
+            {
+                // The mob can be in a room above or below its map position.
+                // Keep its actual floor and room for the entrance solver.
+                double Z=0;
+                const bool InRoom=Building(Cell)&&Obj->TryGetNumberField(TEXT("z"),Z);
+                if(InRoom||(uint16(Cell)>0&&uint16(Cell)<=64))
+                {
+                    Sighting=Id;SightLocation=At;SightDistance=Distance;
+                    SightingRoom=InRoom?Cell:0;SightingZ=Z;
+                }
+            }
             continue;
         }
         if(Match&&Visible)
@@ -1594,6 +1629,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         int32 Serial=0;
         if(SnapshotData->TryGetNumberField(TEXT("movement_blocked_serial"),Serial))BlockSerial=Serial;
         Run.Defense.Update(Now,Vitals.Health,Vitals.MaxHealth,CloseCount,CloseAttacker,BlockSerial,Blocker);
+        Run.Defense.ObservePosition(Now,Here,Session->GetLastAttackerTimeSeconds(),Enemy?0:CloseAttacker);
         if(Run.Defense.Target)
         {
             const auto* Threat=Nearby.FindByPredicate([&](const auto& Value)
@@ -1632,7 +1668,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         Profile->SetBoolField(TEXT("loot_priority"),false);
         return true;
     }
-    Run.Track(Enemy?0:Sighting,SightLocation,Now);
+    Run.Track(Enemy?0:Sighting,SightLocation,Now,Enemy?0:SightingRoom,SightingZ);
     if(Enemy)
     {
         Run.WaitingAtSpawn=0;
@@ -1804,7 +1840,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         // The proof can enter inventory before UCM finishes closing the
         // corpse. Finish that interaction before spending a travel attempt.
         uint32 Container=0;
-        if(Run.Phase==EPhase::Return&&SnapshotData->TryGetNumberField(TEXT("container"),Container)&&Container)
+        if(SnapshotData->TryGetNumberField(TEXT("container"),Container)&&Container)
         {
             if(Now-Run.LastProgress>=30.)return Halt(TEXT("Could not close the loot container before travel."));
             A.Status=TEXT("Closing loot before return travel");
@@ -1818,6 +1854,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
             A.Status=TEXT("Finishing pickup before travel");
             return true;
         }
+        if(DefendHere())return true;
         Run.Tried.Add(Trip.Key);
         A.Status=TEXT("Using ")+Trip.Name;
         if((Trip.Key==-1||Trip.Key==1635)&&Run.Plan.Num()>1&&Run.Plan[1].Name==TEXT("Portal to Town Network"))
@@ -1867,8 +1904,21 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     // We already scanned the local monster snapshot.
     // Search points aren't interaction targets. Don't squeeze up to a cliff
     // or backtrack to touch an exact coordinate in a surveyed area.
-    if(Run.Patrolling&&!Portal&&Meters(Here,Goal)<=(Run.SightId?4.:28.))
+    const bool RoomTarget=Run.Patrolling&&Run.SightId&&Run.SightRoom&&!Portal;
+    const bool SingleSpawn=Run.Patrolling&&!Site&&Q.Patrol.Num()==1;
+    if(Run.Patrolling&&!Portal&&Meters(Here,Goal)<=((Run.SightId||SingleSpawn)?4.:28.)&&
+       (!RoomTarget||(uint32(Position.CellId)==Run.SightRoom&&FMath::Abs(Position.Location.Z-Run.SightZ)<1.5)))
     {
+        // Cycling a one-point search resets the progress timer every tick
+        // without changing the destination. Hold for a real spawn or loot.
+        if(SingleSpawn&&!Run.SightId)
+        {
+            if(!Run.WaitingAtSpawn)Run.WaitingAtSpawn=Now;
+            if(Now-Run.WaitingAtSpawn>300.)return Halt(TEXT("No quest target at the spawn for five minutes."));
+            if(Run.Walk){Run.Walk.Reset();++Run.Revision;}
+            A.Status=Progress+TEXT(" • Waiting for the quest target");
+            return ConfigurePolicy();
+        }
         Run.NextPatrolPoint(false,Now);
         A.Status=Progress+TEXT(" • Continuing search");
         return ConfigurePolicy();
@@ -1883,6 +1933,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     int32 Object=0;
     TOptional<double> TargetZ;
     uint32 TargetCell=0;
+    if(RoomTarget){TargetCell=Run.SightRoom;TargetZ=Run.SightZ;}
     double Nearest=Portal?4.:45.;
     // Contacts can be reached before all intermediate path points are
     // consumed (a moving NPC, a short detour or a position correction).
@@ -1933,17 +1984,18 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
         if((!Search&&!IsTower)||Site->Point.Z!=0)TargetZ=Site->Point.Z;
     }
     if(!Run.NetworkCell&&!Run.ApproachPlanned&&Terrain&&Terrain->IsCellReady()&&
-        (Meters(Here,Goal)>(Hunt&&!Site&&!Portal?4.:1.6)||(TargetZ&&FMath::Abs(Position.Location.Z-TargetZ.GetValue())>2.)))
+        (RoomTarget||Meters(Here,Goal)>(Hunt&&!Site&&!Portal?4.:1.6)||(TargetZ&&FMath::Abs(Position.Location.Z-TargetZ.GetValue())>2.)))
     {
         // Patrol and travel points are search areas. A ridge or an ocean
         // cell can be in the way even when the final NPC is far away.
-        Run.Overland=(Hunt&&!Portal&&!Site)||Meters(Here,Goal)>76.;
+        Run.Overland=(Hunt&&!Portal&&!Site&&!RoomTarget)||Meters(Here,Goal)>76.;
         const auto Aim=Run.Overland?WalkPoint(Here,Goal,Hazards):Goal;
         const auto Local=FVector2D(Position.Location)+(Aim-Here)*240.;
         if(Run.Overland)TargetZ.Reset();
         bool Loading=false;
         const auto Objective=FVector2D(Position.Location)+(Goal-Here)*240.;
-        if(Now<Run.RetryPath||!ACEDungeonPath::Approach(Terrain,Position.CellId,Position.Location,Local,TargetZ,Run.Gallery,Run.Overland,&Loading,Objective,TargetCell,Run.Portals.Grid))
+        if(Now<Run.RetryPath||!ACEDungeonPath::Approach(Terrain,Position.CellId,Position.Location,Local,TargetZ,Run.Gallery,Run.Overland,&Loading,Objective,TargetCell,Run.Portals.Grid,
+            Object&&!Portal&&(Visiting||!Hunt)))
         {
             // A missing mesh needs a short retry. A fully sampled cliff
             // will not change if we keep issuing the same query every second.
@@ -2262,6 +2314,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
                 if((Visiting&&Object&&Pair.Key!=Object)||O.WeenieClassId!=Wanted||O.bIsPlayer||!O.IsSelectableWorldObject()||
                     (Briefing&&uint32(O.Position.CellId)!=HubQuest.HubCell)||
                     Meters(Here,ACEWaypoint::Coordinates(O.Position))>3.||FMath::Abs(O.Position.Location.Z-Position.Location.Z)>3.)continue;
+                if(Visiting&&DefendHere())return true;
                 if(Task->Kind==ETask::Purchase)
                 {
                     if(C->GetOpenVendorGuid()!=Pair.Key)
@@ -2376,6 +2429,7 @@ bool UACEPluginSubsystem::PrepareAutoQuest(const TSharedPtr<FJsonObject>& Snapsh
     }
     if(Object&&(Portal||!TradeRubble)&&Remaining<=(Give?2.:9.))
     {
+        if(!Portal&&DefendHere())return true;
         if(Portal)
         {
             A.Status=Keeper?TEXT("Requesting passage from ")+Leg.Name:TEXT("Entering ")+Leg.Name;

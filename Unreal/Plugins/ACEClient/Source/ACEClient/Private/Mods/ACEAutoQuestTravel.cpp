@@ -158,13 +158,13 @@ TArray<FTravel> Choices(UACEClientSubsystem* Client,const FRun& Run,const TMap<i
             if(!P->IsValid()||!CanTravelTo(P->CellId))continue;
             Option.Exit=ACEWaypoint::Coordinates(*P);Option.Destination=P->CellId;
         }
-        else if(const auto* Linked=Links.Find(R.Spell))Option.Exit=*Linked;
-        else if(R.DID)
+        else if(R.DID&&Session->GetPlayerVitals().QualityDataIds.Contains(R.DID))
         {
             const auto* Exit=Data.Destinations.Find(Session->GetPlayerVitals().QualityDataIds.FindRef(R.DID));
             if(!Exit)continue;
             Option.Exit=*Exit;
         }
+        else if(const auto* Linked=Links.Find(R.Spell))Option.Exit=*Linked;
         else continue;
         Result.Add(Option);
     }
@@ -279,12 +279,64 @@ int32 NewGateway(const TMap<int32,FACEWorldObject>& Objects,const FRun& Run,FVec
 
 }
 
+void FACEAutoQuestState::LoadPortalLinks(const FString& Root)
+{
+    if(!LinkFile.IsEmpty()||!Player||Server.IsEmpty())return;
+    LinkFile=Root/TEXT("AutoQuest")/FString::Printf(TEXT("%s-%08x.portals"),*FMD5::HashAnsiString(*Server),uint32(Player));
+    TArray<FString> Rows;
+    if(!FFileHelper::LoadFileToStringArray(Rows,*LinkFile))return;
+    for(const auto& Row:Rows)
+    {
+        TArray<FString> Fields;
+        Row.ParseIntoArrayWS(Fields);
+        if(Fields.Num()!=3||(Fields[0]!=TEXT("48")&&Fields[0]!=TEXT("2647")))continue;
+        FVector2D Exit;
+        if(!LexTryParseString(Exit.X,*Fields[1])||!LexTryParseString(Exit.Y,*Fields[2])||
+            Exit.ContainsNaN()||Exit.GetAbsMax()>102.)continue;
+        Links.Add(FCString::Atoi(*Fields[0]),Exit);
+    }
+    if(FParse::Param(FCommandLine::Get(),TEXT("TraceAutoQuest")))
+        UE_LOG(LogTemp,Display,TEXT("AutoQuest restored portal ties primary=%d secondary=%d"),
+            int(Links.Contains(48)),int(Links.Contains(2647)));
+}
+
+void FACEAutoQuestState::SavePortalLinks() const
+{
+    if(LinkFile.IsEmpty())return;
+    FString Rows;
+    for(int32 Spell:{48,2647})
+        if(const auto* P=Links.Find(Spell))
+            Rows+=FString::Printf(TEXT("%d %.9f %.9f\n"),Spell,P->X,P->Y);
+    IFileManager::Get().MakeDirectory(*FPaths::GetPath(LinkFile),true);
+    FFileHelper::SaveStringToFile(Rows,*LinkFile);
+}
+
+void FACEAutoQuestState::CheckRecall(double Now)
+{
+    const auto Active=Session.Pin();
+    if(!Active||Active->GetPlayerGuid()!=Player||Now>WatchUntil){WatchingRecall=0;return;}
+    // The session records only completed portal transitions. Never infer
+    // the landing from the origin, a cast request or a fizzle.
+    const auto* P=Active->GetRecallDestination(WatchingRecall==48?8:16);
+    if(!P)return;
+    const int32 Spell=WatchingRecall;
+    WatchingRecall=0;
+    if(P->IsValid()&&ACEAutoQuest::CanTravelTo(P->CellId))
+    {
+        const auto Exit=ACEWaypoint::Coordinates(*P);
+        if(const auto* Old=Links.Find(Spell);Old&&Old->Equals(Exit,1.e-7))return;
+        Links.Add(Spell,Exit);
+    }
+    else if(!Links.Remove(Spell))return;
+    SavePortalLinks();
+}
+
 void FACEAutoQuestState::ObserveLinkCast(int32 Spell,int32 Target,double Now)
 {
     PendingLink=0;PendingExit.Reset();
     const int32 Recall=Spell==47?48:Spell==2646?2647:Spell==2644?1635:0;
     if(!Recall)return;
-    Links.Remove(Recall);
+    if(Links.Remove(Recall)&&Recall!=1635)SavePortalLinks();
     auto Client=Session.Pin();
     if(!Client||Client->GetPlayerGuid()!=Player)return;
     const auto* Object=Client->GetWorldObjects().Find(Target);

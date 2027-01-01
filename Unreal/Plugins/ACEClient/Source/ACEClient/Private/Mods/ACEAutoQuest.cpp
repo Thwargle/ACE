@@ -95,6 +95,23 @@ FString FQuest::PickupFlag() const
     return ComponentFlag(Offers[0].WCID);
 }
 
+void FHuntDefense::ObservePosition(double Now,FVector2D Here,double LastAttack,uint32 CloseAttacker)
+{
+    // Evading while passing a pack should not interrupt a search. When
+    // stopped, respond to a fresh attack by the confirmed nearby attacker.
+    if(!StationarySince||FVector2D::Distance(LastPosition,Here)*240.>=1.5)
+    {
+        LastPosition=Here;
+        StationarySince=Now;
+    }
+    if(!Target&&CloseAttacker&&Now-StationarySince>=2.&&LastAttack>StationarySince&&Now-LastAttack<=2.)
+    {
+        Target=CloseAttacker;
+        Until=Now+5.;
+        StationarySince=Now;
+    }
+}
+
 void FHuntDefense::Update(double Now,int32 HP,int32 MaxHP,int32 CloseCount,uint32 CloseAttacker,
     TOptional<int32> BlockSerial,uint32 Blocker)
 {
@@ -273,7 +290,7 @@ void FRun::Change(EPhase Next,double Now)
     if(Next!=Phase)
     {
         Defense={};Patrolling=false;Searched.Reset();BlockedPoints=0;
-        SightId=0;DeferredSightings.Reset();
+        SightId=SightRoom=0;DeferredSightings.Reset();
     }
     Phase=Next;WaitingAtSpawn=0;Sent=0;Attempts=0;WaitingForPortal=false;Speaker=0;PortalWCID=0;
     Portals.Detour.Reset();Portals.RetryAt=0;Portals.PendingCorpse=0;Portals.Grid.Destination=0;
@@ -403,10 +420,11 @@ bool FRun::RetryWalk(const FACEPosition& Player,double Now)
     return true;
 }
 
-void FRun::Track(uint32 Id,FVector2D At,double Now)
+void FRun::Track(uint32 Id,FVector2D At,double Now,uint32 Room,double Z)
 {
-    if(SightId==Id&&(!Id||FVector2D::Distance(At,SightPoint)*240.<6.))return;
-    SightId=Id;SightPoint=At;
+    if(SightId==Id&&SightRoom==Room&&(!Id||(FVector2D::Distance(At,SightPoint)*240.<6.&&
+        (!Room||FMath::Abs(Z-SightZ)<1.5))))return;
+    SightId=Id;SightPoint=At;SightRoom=Room;SightZ=Z;
     Change(Phase,Now);
 }
 
@@ -562,6 +580,34 @@ void Configure(const FQuest& Quest,const FRun& Run,FJsonObject& Profile,double H
     Profile.SetNumberField(TEXT("radius"),Hunt?30:6);
     Profile.SetNumberField(TEXT("approach_range"),Hunt?45:6);
 }
+
+bool DefendAtContact(const FQuest& Quest,const FRun& Run,FJsonObject& Snapshot,FJsonObject& Profile,
+    uint32 Attacker,double Age)
+{
+    // Give UCM a single confirmed attacker while we wait for NPC dialogue.
+    // Leave the interaction receipt, route cursor and inventory untouched.
+    const TArray<TSharedPtr<FJsonValue>>* Targets=nullptr;
+    if(!Attacker||Age<0.||Age>3.||!Snapshot.TryGetArrayField(TEXT("targets"),Targets))return false;
+    for(const auto& Value:*Targets)
+    {
+        const TSharedPtr<FJsonObject>* Row=nullptr;
+        uint32 Id=0;
+        double Range=0.,Health=1.;
+        bool Visible=true;
+        if(!Value||!Value->TryGetObject(Row)||!(*Row)->TryGetNumberField(TEXT("id"),Id)||Id!=Attacker||
+            !(*Row)->TryGetNumberField(TEXT("distance"),Range)||Range>6.||
+            ((*Row)->TryGetBoolField(TEXT("line_of_sight"),Visible)&&!Visible)||
+            ((*Row)->TryGetNumberField(TEXT("health_fraction"),Health)&&Health<=0.))continue;
+        Configure(Quest,Run,Profile,0.,true);
+        for(const TCHAR* Key:{TEXT("navigation"),TEXT("open_doors"),TEXT("approach"),TEXT("looting"),TEXT("loot_priority")})
+            Profile.SetBoolField(Key,false);
+        Profile.SetArrayField(TEXT("route"),{});
+        Profile.SetNumberField(TEXT("radius"),6.);
+        Snapshot.SetArrayField(TEXT("targets"),{Value});
+        return true;
+    }
+    return false;
+}
 }
 
 bool FACEAutoQuestState::Checking(double Now) const
@@ -617,6 +663,7 @@ void FACEAutoQuestState::Observe(const FString& Text,const FString& Sender,int32
        Text==(PendingLink==1635?TEXT("You have successfully linked with the life stone."):TEXT("You have successfully linked with the portal.")))
     {
         Links.Add(PendingLink,PendingExit.GetValue());
+        if(PendingLink!=1635)SavePortalLinks();
         PendingLink=0;PendingExit.Reset();return;
     }
     if(Broadcast&&Requested>0&&Now-Requested<30.)

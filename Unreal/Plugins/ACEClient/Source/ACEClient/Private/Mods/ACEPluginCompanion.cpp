@@ -65,6 +65,7 @@ void UACEPluginSubsystem::UpdateCompanionChatContext()
         if(AutoQuest)
         {
             AutoQuest->Links.Reset();AutoQuest->PendingLink=0;
+            AutoQuest->LinkFile.Reset();AutoQuest->WatchingRecall=0;
             for(auto& Stone:AutoQuest->Stones)Stone={};
             AutoQuest->StoneStatus.Reset();
         }
@@ -504,6 +505,7 @@ void UACEPluginSubsystem::TickCompanions()
     UpdateCompanionChatContext();
     auto* C=GetGameInstance()->GetSubsystem<UACEClientSubsystem>();
     const bool InWorld=C->GetSessionState()==EACESessionState::InWorld;
+    if(AutoQuest&&AutoQuest->WatchingRecall)AutoQuest->CheckRecall(FPlatformTime::Seconds());
     const bool Changed=CompanionSession.Pin()!=C->GetSession()||CompanionPlayer!=C->GetPlayerGuid()||CompanionServer!=C->GetServerName();
     for(const auto& P:Plugins)if(P->Companion)
     {
